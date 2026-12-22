@@ -11,6 +11,23 @@ if ($pdo) {
   }
 }
 
+$upcomingEvents = [];
+require_once __DIR__ . '/includes/event_helpers.php';
+if ($pdo) {
+  try {
+    $eventRows = $pdo->query('SELECT * FROM events ORDER BY COALESCE(event_start_date, STR_TO_DATE(event_date, "%M %d, %Y"), CURDATE()) ASC, id ASC')->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($eventRows as $eventRow) {
+      $eventStatus = eventComputedStatus($eventRow);
+      if ($eventStatus === 'upcoming' || $eventStatus === 'ongoing') {
+        $upcomingEvents[] = $eventRow;
+        if (count($upcomingEvents) >= 3) break;
+      }
+    }
+  } catch (PDOException $e) {
+    $upcomingEvents = [];
+  }
+}
+
 $lowestPrice = null;
 foreach ($activeServices as $activeService) {
   $price = (float)$activeService['starting_price'];
@@ -137,6 +154,45 @@ require_once __DIR__ . '/includes/header.php';
     <div style="text-align:center;margin-top:40px;">
       <a href="portfolio.php" class="btn-secondary">Explore Complete Gallery</a>
     </div>
+  </div>
+</section>
+
+<!-- Upcoming Events Preview -->
+<section class="section">
+  <div class="container">
+    <div class="section-header">
+      <span class="section-tag">Join Us Live</span>
+      <h2 class="section-title">Upcoming Events</h2>
+      <p class="section-desc">Workshops, masterclasses and creative gatherings from Denzil Media.</p>
+    </div>
+
+    <?php if (!$upcomingEvents): ?>
+      <p class="portfolio-empty">No upcoming events are currently scheduled. Please check back soon.</p>
+    <?php else: ?>
+      <div class="grid-3 event-grid">
+        <?php foreach ($upcomingEvents as $event):
+          $count = $pdo ? eventRegistrationCount($pdo, (int)$event['id']) : (int)($event['registered_count'] ?? 0);
+          $capacity = (int)($event['capacity'] ?? 0);
+          $full = $capacity > 0 && $count >= $capacity;
+        ?>
+          <article class="card event-card">
+            <div class="card-img-wrap" style="height:220px;">
+              <img src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>">
+            </div>
+            <div class="card-body">
+              <span class="card-badge"><?php echo htmlspecialchars(eventDisplayDate($event)); ?></span>
+              <h3 class="card-title"><?php echo htmlspecialchars($event['title']); ?></h3>
+              <div class="card-price"><?php echo (float)$event['price'] <= 0 ? 'Free Entry' : 'GH₵ ' . number_format((float)$event['price'], 2); ?></div>
+              <p class="card-text"><?php echo htmlspecialchars($event['summary'] ?: mb_strimwidth($event['description'] ?? '', 0, 130, '...')); ?></p>
+              <p class="card-text"><strong>Time:</strong> <?php echo htmlspecialchars($event['event_time'] ?: 'To be announced'); ?><br><strong>Location:</strong> <?php echo htmlspecialchars($event['location']); ?></p>
+              <a class="btn-primary" href="event.php?id=<?php echo (int)$event['id']; ?>"><?php echo $full ? 'View Details' : 'View Details / Register'; ?></a>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+
+    <div style="text-align:center;margin-top:32px;"><a class="btn-secondary" href="events.php">Explore All Events</a></div>
   </div>
 </section>
 

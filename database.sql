@@ -56,13 +56,31 @@ CREATE TABLE IF NOT EXISTS `bookings` (
 -- Portfolio projects table
 CREATE TABLE IF NOT EXISTS `portfolio` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `event_id` INT NULL,
   `title` VARCHAR(200) NOT NULL,
+  `slug` VARCHAR(220) UNIQUE,
   `category` ENUM('Photography', 'Videography', 'Video Podcasting', 'Events') NOT NULL,
   `client_name` VARCHAR(150),
   `location` VARCHAR(150),
   `cover_image` TEXT NOT NULL,
   `description` TEXT,
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `is_featured` TINYINT(1) NOT NULL DEFAULT 0,
+  `status` ENUM('draft','published') NOT NULL DEFAULT 'draft',
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY `uniq_portfolio_event_id` (`event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Portfolio media table
+CREATE TABLE IF NOT EXISTS `portfolio_media` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `project_id` INT NOT NULL,
+  `media_type` ENUM('image','video') NOT NULL,
+  `media_url` TEXT NOT NULL,
+  `caption` VARCHAR(255),
+  `sort_order` INT NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY `idx_project_id` (`project_id`),
+  CONSTRAINT `fk_portfolio_media_project` FOREIGN KEY (`project_id`) REFERENCES `portfolio` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Podcasts table
@@ -84,13 +102,17 @@ CREATE TABLE IF NOT EXISTS `events` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `title` VARCHAR(255) NOT NULL,
   `event_date` VARCHAR(80) NOT NULL,
+  `event_start_date` DATE NULL,
   `event_time` VARCHAR(80) NOT NULL,
   `location` VARCHAR(255) NOT NULL,
   `price` DECIMAL(10, 2) DEFAULT 0.00,
   `capacity` INT DEFAULT 50,
   `registered_count` INT DEFAULT 0,
   `banner_image` TEXT,
-  `description` TEXT
+  `summary` VARCHAR(255),
+  `description` TEXT,
+  `status` ENUM('upcoming','ongoing','completed','cancelled') NOT NULL DEFAULT 'upcoming',
+  `manual_completed` TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Event registrations table
@@ -132,6 +154,10 @@ INSERT INTO `podcasts` (`episode_number`, `title`, `guest_name`, `guest_role`, `
 (15, 'Directing African Cinema & Visual Color', 'Kofi Asamoah', 'Film Director', '48 min', '2026-09-01', 'https://images.unsplash.com/photo-1590602847861-f357a9332bbc?q=80&w=1200', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'Deep dive into cinema lighting, color grading in DaVinci Resolve, and Ghanaian film storytelling.'),
 (14, 'Commercial Lighting on Indie Film Sets', 'Ama Serwaa', 'Cinematographer', '42 min', '2026-08-20', 'https://images.unsplash.com/photo-1478737270239-2f02b77fc618?q=80&w=1200', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'How to achieve high-end Hollywood lighting on independent budgets in West Africa.');
 
-INSERT INTO `events` (`title`, `event_date`, `event_time`, `location`, `price`, `capacity`, `registered_count`, `banner_image`, `description`) VALUES
-('Cinema Lighting Masterclass', 'October 18, 2026', '10:00 AM - 4:00 PM', 'Ridge Studio, Kumasi', 450.00, 30, 24, 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200', 'Hands-on three-point lighting, shaping contrast ratios, and diffusion techniques.'),
-('Studio Podcast Blueprint Workshop', 'November 05, 2026', '1:00 PM - 5:00 PM', 'East Legon Creative Hub, Accra', 0.00, 40, 31, 'https://images.unsplash.com/photo-1590602847861-f357a9332bbc?q=80&w=1200', 'Setting up multi-camera studio audio, switcher workflows, and live recording.');
+INSERT INTO `events` (`title`, `event_date`, `event_start_date`, `event_time`, `location`, `price`, `capacity`, `registered_count`, `banner_image`, `summary`, `description`, `status`, `manual_completed`) VALUES
+('Cinema Lighting Masterclass', 'October 18, 2026', '2026-10-18', '10:00 AM - 4:00 PM', 'Ridge Studio, Kumasi', 450.00, 30, 24, 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200', 'Hands-on lighting and cinematic framing for film sets.', 'Hands-on three-point lighting, shaping contrast ratios, and diffusion techniques.', 'completed', 1),
+('Studio Podcast Blueprint Workshop', 'November 05, 2026', '2026-11-05', '1:00 PM - 5:00 PM', 'East Legon Creative Hub, Accra', 0.00, 40, 31, 'https://images.unsplash.com/photo-1590602847861-f357a9332bbc?q=80&w=1200', 'Learn multi-camera podcast production and social clips.', 'Setting up multi-camera studio audio, switcher workflows, and live recording.', 'completed', 1);
+
+ALTER TABLE `portfolio`
+  ADD CONSTRAINT `fk_portfolio_event`
+  FOREIGN KEY (`event_id`) REFERENCES `events` (`id`) ON DELETE SET NULL;

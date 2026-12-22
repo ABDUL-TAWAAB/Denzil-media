@@ -1,6 +1,7 @@
 <?php
 $pageTitle = 'Admin Portal';
 require_once __DIR__ . '/config/db.php';
+require_once __DIR__ . '/includes/event_helpers.php';
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -150,6 +151,179 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_service']) || i
   exit();
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_event']) || isset($_POST['delete_event']) || isset($_POST['mark_event_completed']) || isset($_POST['publish_event_portfolio']))) {
+  $message = '';
+  $newEventFiles = [];
+  $safeEventDelete = static function ($path) {
+    if (!is_string($path) || strpos($path, 'assets/images/events/') !== 0) return;
+    $full = __DIR__ . '/' . $path;
+    if (is_file($full)) @unlink($full);
+  };
+
+  if (!hash_equals($_SESSION['admin_status_csrf'] ?? '', $_POST['csrf_token'] ?? '')) {
+    $message = 'The form expired. Refresh and try again.';
+  } elseif (!$pdo) {
+    $message = 'The database is unavailable.';
+  } else {
+    try {
+      if (isset($_POST['delete_event'])) {
+        $id = (int)($_POST['event_id'] ?? 0);
+        $q = $pdo->prepare('SELECT banner_image FROM events WHERE id = ?'); $q->execute([$id]); $banner = $q->fetchColumn();
+        $q = $pdo->prepare('DELETE FROM events WHERE id = ?'); $q->execute([$id]);
+        if ($q->rowCount()) { if ($banner) $safeEventDelete($banner); $message = 'Event deleted.'; } else $message = 'Event not found.';
+      } elseif (isset($_POST['mark_event_completed'])) {
+        $id = (int)($_POST['event_id'] ?? 0);
+        $q = $pdo->prepare("UPDATE events SET manual_completed = 1, status = 'completed' WHERE id = ?"); $q->execute([$id]);
+        $message = $q->rowCount() ? 'Event marked as completed.' : 'Event not found.';
+      } elseif (isset($_POST['publish_event_portfolio'])) {
+        $eventId = (int)($_POST['event_id'] ?? 0);
+        $description = trim($_POST['portfolio_description'] ?? '');
+        $videoLinks = trim($_POST['portfolio_video_links'] ?? '');
+        $newPortfolioFiles = [];
+
+        $safePortfolioDelete = static function ($path) use (&$newPortfolioFiles) {
+          if (!is_string($path) || strpos($path, 'assets/images/portfolio/') !== 0) return;
+          $full = __DIR__ . '/' . $path;
+          if (is_file($full)) @unlink($full);
+        };
+
+        $uploadImage = static function ($file, $kind) use (&$newPortfolioFiles) {
+          if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) return null;
+          if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) throw new RuntimeException('An image upload failed.');
+          $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+          $types = ['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'];
+          if (!isset($types[$mime]) || $file['size'] > 8 * 1024 * 1024) throw new RuntimeException('Use JPEG, PNG or WebP images no larger than 8 MB.');
+          $folder = $kind === 'cover' ? 'covers' : 'gallery';
+          $dir = __DIR__ . '/assets/images/portfolio/' . $folder;
+          if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) throw new RuntimeException('Could not create the portfolio upload folder.');
+          $name = bin2hex(random_bytes(16)) . '.' . $types[$mime];
+          $path = 'assets/images/portfolio/' . $folder . '/' . $name;
+          if (!move_uploaded_file($file['tmp_name'], __DIR__ . '/' . $path)) throw new RuntimeException('Could not save the uploaded image.');
+          $newPortfolioFiles[] = $path;
+          return $path;
+        };
+
+        $uploadVideo = static function ($file) use (&$newPortfolioFiles) {
+          if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) return null;
+          if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) throw new RuntimeException('A video upload failed.');
+          $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+          $types = ['video/mp4'=>'mp4','video/webm'=>'webm','video/quicktime'=>'mov'];
+          if (!isset($types[$mime]) || $file['size'] > 50 * 1024 * 1024) throw new RuntimeException('Use MP4, WebM or MOV videos no larger than 50 MB.');
+          $dir = __DIR__ . '/assets/images/portfolio/videos';
+          if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) throw new RuntimeException('Could not create the portfolio video folder.');
+          $name = bin2hex(random_bytes(16)) . '.' . $types[$mime];
+          $path = 'assets/images/portfolio/videos/' . $name;
+          if (!move_uploaded_file($file['tmp_name'], __DIR__ . '/' . $path)) throw new RuntimeException('Could not save the uploaded video.');
+          $newPortfolioFiles[] = $path;
+          return $path;
+        };
+
+        $pdo->beginTransaction();
+        $q = $pdo->prepare('SELECT * FROM events WHERE id = ?'); $q->execute([$eventId]);
+        $event = $q->fetch(PDO::FETCH_ASSOC);
+        if (!$event) throw new RuntimeException('That event was not found.');
+
+        $q = $pdo->prepare('SELECT * FROM portfolio WHERE event_id = ?'); $q->execute([$eventId]);
+        $existingProject = $q->fetch(PDO::FETCH_ASSOC);
+
+        $coverPath = $uploadImage($_FILES['portfolio_cover'] ?? null, 'cover');
+        if (!$coverPath && !$existingProject) throw new RuntimeException('Choose a cover photograph for this event portfolio project.');
+
+        if ($existingProject) {
+          $projectId = (int)$existingProject['id'];
+          $slug = $existingProject['slug'] ?: strtolower(preg_replace('/[^a-z0-9]+/i', '-', $event['title'])) . '-' . $projectId;
+          $q = $pdo->prepare('UPDATE portfolio SET title=?, slug=?, category=?, client_name=?, location=?, cover_image=?, description=?, status=?, event_id=? WHERE id=?');
+          $q->execute([$event['title'],$slug,'Events','Denzil Media',$event['location'],$coverPath ?: $existingProject['cover_image'],$description ?: $existingProject['description'],'published',$eventId,$projectId]);
+        } else {
+          $slugBase = trim(strtolower(preg_replace('/[^a-z0-9]+/i', '-', $event['title'])), '-') ?: 'event';
+          $slug = $slugBase; $suffix = 2;
+          $slugCheck = $pdo->prepare('SELECT id FROM portfolio WHERE slug = ?');
+          while (true) { $slugCheck->execute([$slug]); if (!$slugCheck->fetchColumn()) break; $slug = $slugBase . '-' . $suffix++; }
+          $q = $pdo->prepare('INSERT INTO portfolio (event_id,title,slug,category,client_name,location,cover_image,description,is_featured,status) VALUES (?,?,?,?,?,?,?,?,?,?)');
+          $q->execute([$eventId,$event['title'],$slug,'Events','Denzil Media',$event['location'],$coverPath,$description ?: null,0,'published']);
+          $projectId = (int)$pdo->lastInsertId();
+        }
+
+        $gallery = $_FILES['portfolio_gallery'] ?? null;
+        if ($gallery && is_array($gallery['name'] ?? null)) {
+          foreach ($gallery['name'] as $i=>$unused) {
+            if (($gallery['error'][$i] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) continue;
+            $file=['name'=>$gallery['name'][$i],'type'=>$gallery['type'][$i],'tmp_name'=>$gallery['tmp_name'][$i],'error'=>$gallery['error'][$i],'size'=>$gallery['size'][$i]];
+            $path=$uploadImage($file,'gallery');
+            $q=$pdo->prepare("INSERT INTO portfolio_media (project_id,media_type,media_url,sort_order) VALUES (?, 'image', ?, 0)"); $q->execute([$projectId,$path]);
+          }
+        }
+
+        $videos = $_FILES['portfolio_videos'] ?? null;
+        if ($videos && is_array($videos['name'] ?? null)) {
+          foreach ($videos['name'] as $i=>$unused) {
+            if (($videos['error'][$i] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) continue;
+            $file=['name'=>$videos['name'][$i],'type'=>$videos['type'][$i],'tmp_name'=>$videos['tmp_name'][$i],'error'=>$videos['error'][$i],'size'=>$videos['size'][$i]];
+            $path=$uploadVideo($file);
+            $q=$pdo->prepare("INSERT INTO portfolio_media (project_id,media_type,media_url,sort_order) VALUES (?, 'video', ?, 0)"); $q->execute([$projectId,$path]);
+          }
+        }
+
+        foreach (preg_split('/\r\n|\r|\n/', $videoLinks) as $url) {
+          $url=trim($url); if ($url==='') continue;
+          if (!filter_var($url,FILTER_VALIDATE_URL) || !in_array(strtolower((string)parse_url($url,PHP_URL_SCHEME)),['http','https'],true)) throw new RuntimeException('Every video link must be a valid http or https URL.');
+          $q=$pdo->prepare("INSERT INTO portfolio_media (project_id,media_type,media_url,sort_order) VALUES (?, 'video', ?, 0)"); $q->execute([$projectId,$url]);
+        }
+
+        $pdo->commit();
+        if ($coverPath && $existingProject && strpos($existingProject['cover_image'],'assets/images/portfolio/')===0 && is_file(__DIR__.'/'.$existingProject['cover_image'])) @unlink(__DIR__.'/'.$existingProject['cover_image']);
+        $message = $existingProject ? 'Linked event portfolio project updated.' : 'Event published to the portfolio successfully.';
+      } else {
+        $id = (int)$_POST['event_id'];
+        $title = trim($_POST['title'] ?? '');
+        $summary = trim($_POST['summary'] ?? '');
+        $description = trim($_POST['description'] ?? '');
+        $date = $_POST['event_start_date'] ?? '';
+        $time = trim($_POST['event_time'] ?? '');
+        $location = trim($_POST['location'] ?? '');
+        $price = filter_var($_POST['price'] ?? '0', FILTER_VALIDATE_FLOAT);
+        $capacity = (int)($_POST['capacity'] ?? 0);
+        $status = $_POST['status'] ?? 'upcoming';
+        if ($title === '' || $location === '' || !$date || $price === false || $price < 0 || $capacity < 0 || !in_array($status,['upcoming','ongoing','completed','cancelled'],true)) throw new RuntimeException('Enter valid event details, date, location, price and capacity.');
+
+        $banner = null;
+        $upload = $_FILES['banner_image'] ?? null;
+        if ($upload && ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+          if (($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file($upload['tmp_name'])) throw new RuntimeException('The banner upload failed.');
+          $mime = (new finfo(FILEINFO_MIME_TYPE))->file($upload['tmp_name']);
+          $types = ['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'];
+          if (!isset($types[$mime]) || $upload['size'] > 8 * 1024 * 1024) throw new RuntimeException('Use JPEG, PNG or WebP banners no larger than 8 MB.');
+          $dir = __DIR__ . '/assets/images/events';
+          if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) throw new RuntimeException('Could not create the event upload folder.');
+          $filename = bin2hex(random_bytes(16)) . '.' . $types[$mime];
+          $banner = 'assets/images/events/' . $filename;
+          if (!move_uploaded_file($upload['tmp_name'], __DIR__ . '/' . $banner)) throw new RuntimeException('Could not save the banner image.');
+          $newEventFiles[] = $banner;
+        }
+
+        if ($id > 0) {
+          $q = $pdo->prepare('SELECT banner_image FROM events WHERE id = ?'); $q->execute([$id]); $oldBanner = $q->fetchColumn();
+          $q = $pdo->prepare("UPDATE events SET title=?, summary=?, description=?, event_date=?, event_start_date=?, event_time=?, location=?, price=?, capacity=?, banner_image=?, status=?, manual_completed=? WHERE id=?");
+          $manual = $status === 'completed' ? 1 : 0;
+          $q->execute([$title,$summary ?: null,$description ?: null,date('F d, Y',strtotime($date)),$date,$time ?: null,$location,$price,$capacity,$banner ?: $oldBanner,$status,$manual,$id]);
+          if ($banner && $oldBanner && $oldBanner !== $banner) $safeEventDelete($oldBanner);
+          $message = 'Event updated.';
+        } else {
+          $q = $pdo->prepare("INSERT INTO events (title,summary,description,event_date,event_start_date,event_time,location,price,capacity,registered_count,banner_image,status,manual_completed) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)");
+          $q->execute([$title,$summary ?: null,$description ?: null,date('F d, Y',strtotime($date)),$date,$time ?: null,$location,$price,$capacity,$banner ?: null,$status,$status === 'completed' ? 1 : 0]);
+          $message = 'Event created.';
+        }
+      }
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      foreach ($newEventFiles as $path) $safeEventDelete($path);
+      $message = $e instanceof RuntimeException ? $e->getMessage() : 'The event operation could not be completed.';
+    }
+  }
+  $_SESSION['admin_status_message'] = $message;
+  header('Location: admin.php#events'); exit();
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_portfolio']) || isset($_POST['delete_portfolio']))) {
   $message = '';
   $newFiles = [];
@@ -192,7 +366,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_portfolio']) ||
   } else {
     try {
       if (isset($_POST['delete_portfolio'])) {
-        $id = (int)($_POST['portfolio_id'] ?? 0);
+        $id = (int)$_POST['portfolio_id'];
         $pdo->beginTransaction();
         $q = $pdo->prepare('SELECT cover_image FROM portfolio WHERE id = ? FOR UPDATE'); $q->execute([$id]);
         $cover = $q->fetchColumn();
@@ -204,7 +378,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_portfolio']) ||
         $safeDelete($cover); foreach ($mediaPaths as $p) $safeDelete($p);
         $message = 'Project and its uploaded media deleted.';
       } else {
-        $id = (int)($_POST['portfolio_id'] ?? 0);
+        $id = (int)$_POST['portfolio_id'];
         $title = trim($_POST['title'] ?? ''); $category = $_POST['category'] ?? '';
         $client = trim($_POST['client_name'] ?? ''); $location = trim($_POST['location'] ?? '');
         $description = trim($_POST['description'] ?? '');
@@ -354,6 +528,27 @@ if ($editServiceId > 0) {
       break;
     }
   }
+}
+
+$events = [];
+$eventLoadError = '';
+$eventRegistrations = [];
+if ($pdo) {
+  try {
+    $events = $pdo->query('SELECT * FROM events ORDER BY COALESCE(event_start_date, STR_TO_DATE(event_date, "%M %d, %Y"), CURDATE()) ASC, id DESC')->fetchAll(PDO::FETCH_ASSOC);
+    $eventRows = $pdo->query('SELECT * FROM event_registrations ORDER BY created_at DESC')->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($eventRows as $registration) $eventRegistrations[(int)$registration['event_id']][] = $registration;
+  } catch (PDOException $e) {
+    $eventLoadError = 'Events could not be loaded.';
+  }
+} else {
+  $eventLoadError = 'The database is unavailable.';
+}
+
+$editingEvent = null;
+$editEventId = (int)($_GET['edit_event'] ?? 0);
+foreach ($events as $event) {
+  if ((int)$event['id'] === $editEventId) { $editingEvent = $event; break; }
 }
 
 $portfolioItems = [];
@@ -591,6 +786,108 @@ require_once __DIR__ . '/includes/header.php';
     </div>
   </div>
 
+  <!-- Events Management -->
+  <div id="events" class="card" style="padding:24px;margin-top:32px;">
+    <h3 style="font-size:16px;font-weight:700;color:#fff;margin-bottom:16px;">Events Management</h3>
+
+    <?php if ($eventLoadError): ?>
+      <div role="alert" style="padding:12px 16px;margin-bottom:20px;border:1px solid var(--danger);border-radius:8px;color:var(--danger);background:rgba(239,68,68,0.15);">
+        <?php echo htmlspecialchars($eventLoadError); ?>
+      </div>
+    <?php endif; ?>
+
+    <div style="overflow-x:auto;">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Date</th>
+            <th>Time</th>
+            <th>Location</th>
+            <th>Price</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php if (empty($events)): ?>
+            <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">No events have been added yet.</td></tr>
+          <?php endif; ?>
+          <?php foreach ($events as $e): ?>
+            <tr>
+              <td>
+                <strong style="color:var(--accent);"><?php echo htmlspecialchars($e['title']); ?></strong>
+                <?php if (!empty($e['summary'])): ?><div style="font-size:11px;color:var(--text-sub);margin-top:3px;"><?php echo htmlspecialchars($e['summary']); ?></div><?php endif; ?>
+              </td>
+              <td><?php echo htmlspecialchars($e['event_date'] ?: 'Not set'); ?></td>
+              <td><?php echo htmlspecialchars($e['event_time'] ?: 'Not set'); ?></td>
+              <td><?php echo htmlspecialchars($e['location']); ?></td>
+              <td><strong>GHS <?php echo number_format((float)$e['price'], 2); ?></strong></td>
+              <td>
+                <span class="badge <?php echo $e['status'] === 'completed' ? 'badge-confirmed' : ($e['status'] === 'cancelled' ? 'badge-cancelled' : 'badge-pending'); ?>">
+                  <?php echo htmlspecialchars($e['status']); ?>
+                </span>
+              </td>
+              <td>
+                <div style="display:flex;gap:6px;">
+                  <a href="admin.php?edit_event=<?php echo (int)$e['id']; ?>#event-form" class="btn-secondary" style="padding:6px 10px;font-size:11px;">Edit</a>
+                  <?php if (($e['status'] ?? '') !== 'completed'): ?><form method="POST" style="display:inline;"><input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>"><input type="hidden" name="event_id" value="<?php echo (int)$e['id']; ?>"><button type="submit" name="mark_event_completed" value="1" class="btn-secondary" style="padding:6px 10px;font-size:11px;">Mark Completed</button></form><?php endif; ?>
+                  <form method="POST" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>">
+                    <input type="hidden" name="event_id" value="<?php echo (int)$e['id']; ?>">
+                    <button type="submit" name="delete_event" value="1" style="background:var(--danger);color:#fff;border:none;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;" onclick="return confirm('Delete this event? All associated registrations will also be removed.')">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <div id="event-form" class="card" style="padding:24px;margin-bottom:24px;">
+      <h3 style="font-size:16px;font-weight:700;color:#fff;margin-bottom:16px;"><?php echo $editingEvent ? 'Edit Event' : 'Add Event'; ?></h3>
+      <form method="POST" enctype="multipart/form-data" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>"><input type="hidden" name="event_id" value="<?php echo $editingEvent ? (int)$editingEvent['id'] : 0; ?>">
+        <div class="form-group"><label class="form-label">Event title</label><input class="form-control" name="title" maxlength="255" required value="<?php echo htmlspecialchars($editingEvent['title'] ?? ''); ?>"></div>
+        <div class="form-group"><label class="form-label">Short summary</label><input class="form-control" name="summary" maxlength="255" value="<?php echo htmlspecialchars($editingEvent['summary'] ?? ''); ?>"></div>
+        <div class="form-group"><label class="form-label">Event date</label><input class="form-control" name="event_start_date" type="date" required value="<?php echo htmlspecialchars(eventStartDate($editingEvent ?: [])); ?>"></div>
+        <div class="form-group"><label class="form-label">Event time</label><input class="form-control" name="event_time" maxlength="80" value="<?php echo htmlspecialchars($editingEvent['event_time'] ?? ''); ?>" placeholder="10:00 AM - 4:00 PM"></div>
+        <div class="form-group"><label class="form-label">Location</label><input class="form-control" name="location" maxlength="255" required value="<?php echo htmlspecialchars($editingEvent['location'] ?? ''); ?>"></div>
+        <div class="form-group"><label class="form-label">Price (GHS)</label><input class="form-control" name="price" type="number" min="0" step="0.01" required value="<?php echo $editingEvent ? htmlspecialchars(number_format((float)$editingEvent['price'],2,'.','')) : '0'; ?>"></div>
+        <div class="form-group"><label class="form-label">Capacity (0 = unlimited)</label><input class="form-control" name="capacity" type="number" min="0" step="1" required value="<?php echo (int)($editingEvent['capacity'] ?? 50); ?>"></div>
+        <div class="form-group"><label class="form-label">Status</label><select class="form-control" name="status"><option value="upcoming" <?php echo ($editingEvent['status'] ?? 'upcoming') === 'upcoming' ? 'selected' : ''; ?>>Upcoming</option><option value="ongoing" <?php echo ($editingEvent['status'] ?? '') === 'ongoing' ? 'selected' : ''; ?>>Ongoing</option><option value="completed" <?php echo ($editingEvent['status'] ?? '') === 'completed' ? 'selected' : ''; ?>>Completed</option><option value="cancelled" <?php echo ($editingEvent['status'] ?? '') === 'cancelled' ? 'selected' : ''; ?>>Cancelled</option></select></div>
+        <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Description</label><textarea class="form-control" name="description" rows="4"><?php echo htmlspecialchars($editingEvent['description'] ?? ''); ?></textarea></div>
+        <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Banner image (JPEG, PNG or WebP; max 8 MB)</label><?php if (!empty($editingEvent['banner_image'])):?><div style="margin:8px 0;"><img src="<?php echo htmlspecialchars($editingEvent['banner_image']); ?>" alt="Current banner" style="width:220px;height:120px;object-fit:cover;border-radius:8px;"></div><?php endif;?><input class="form-control" name="banner_image" type="file" accept="image/jpeg,image/png,image/webp"></div>
+        <div style="grid-column:1/-1;display:flex;gap:8px;"><button class="btn-primary" type="submit" name="save_event" value="1"><?php echo $editingEvent ? 'Save Event' : 'Create Event'; ?></button><?php if ($editingEvent): ?><a class="btn-secondary" href="admin.php#events">Cancel</a><?php endif;?></div>
+      </form>
+    </div>
+
+    <div style="margin:20px 0 24px;">
+      <?php foreach ($events as $event): $registrations = $eventRegistrations[(int)$event['id']] ?? []; ?>
+        <details class="card" style="padding:16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:700;color:#fff;"><?php echo htmlspecialchars($event['title']); ?> — Registered Attendees (<?php echo count($registrations); ?>)</summary>
+          <?php if (!$registrations): ?><p style="color:var(--text-muted);padding-top:12px;">No attendees registered.</p><?php else:?><div style="overflow-x:auto;margin-top:12px;"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Ticket</th></tr></thead><tbody><?php foreach($registrations as $registration):?><tr><td><?php echo htmlspecialchars($registration['attendee_name']);?></td><td><?php echo htmlspecialchars($registration['email'] ?? $registration['attendee_email']);?></td><td><?php echo htmlspecialchars($registration['attendee_phone']);?></td><td><?php echo htmlspecialchars($registration['ticket_code']);?></td></tr><?php endforeach;?></tbody></table></div><?php endif;?>
+        </details>
+      <?php endforeach; ?>
+    </div>
+
+    <?php foreach ($events as $event): $eventStatus = eventComputedStatus($event); if ($eventStatus !== 'completed') continue; $linkedProject = null; foreach ($portfolioItems as $project) { if ((int)($project['event_id'] ?? 0) === (int)$event['id']) { $linkedProject = $project; break; } } ?>
+      <div class="card" style="padding:24px;margin-bottom:24px;">
+        <h3 style="font-size:16px;font-weight:700;color:#fff;margin-bottom:6px;">Publish Event to Portfolio: <?php echo htmlspecialchars($event['title']); ?></h3>
+        <p class="section-desc" style="margin-bottom:16px;"><?php echo $linkedProject ? 'A linked portfolio project already exists. Submit again to update it.' : 'No linked portfolio project exists yet.'; ?></p>
+        <form method="POST" enctype="multipart/form-data" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+          <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>"><input type="hidden" name="event_id" value="<?php echo (int)$event['id']; ?>">
+          <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Portfolio description</label><textarea class="form-control" name="portfolio_description" rows="4"><?php echo htmlspecialchars($linkedProject['description'] ?? $event['description'] ?? ''); ?></textarea></div>
+          <div class="form-group"><label class="form-label">Cover photograph<?php echo $linkedProject ? ' (optional replacement)' : ''; ?></label><input class="form-control" name="portfolio_cover" type="file" accept="image/jpeg,image/png,image/webp" <?php echo $linkedProject ? '' : 'required'; ?>></div>
+          <div class="form-group"><label class="form-label">Additional photographs</label><input class="form-control" name="portfolio_gallery[]" type="file" accept="image/jpeg,image/png,image/webp" multiple></div>
+          <div class="form-group"><label class="form-label">Uploaded videos (MP4, WebM or MOV)</label><input class="form-control" name="portfolio_videos[]" type="file" accept="video/mp4,video/webm,video/quicktime" multiple></div>
+          <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Video links (YouTube, Vimeo or direct URL; one per line)</label><textarea class="form-control" name="portfolio_video_links" rows="3"></textarea></div>
+          <div style="grid-column:1/-1;"><button class="btn-primary" type="submit" name="publish_event_portfolio" value="1"><?php echo $linkedProject ? 'Update Event Portfolio Project' : 'Publish Event to Portfolio'; ?></button></div>
+        </form>
+      </div>
+    <?php endforeach; ?>
+  </div>
+
   <section id="portfolio" style="margin-top:40px;">
     <div style="margin-bottom:20px;">
       <span class="section-tag">Public Gallery</span>
@@ -633,8 +930,11 @@ require_once __DIR__ . '/includes/header.php';
             <div class="form-group"><label class="form-label">Add video files (MP4, WebM, MOV; max 50 MB each)</label><input class="form-control" name="video_files[]" type="file" accept="video/mp4,video/webm,video/quicktime" multiple></div>
             <div class="form-group"><label class="form-label">Add video links (one per line)</label><textarea class="form-control" name="video_links" rows="2" placeholder="https://..."></textarea></div>
             <?php if ($itemMedia): ?><div class="portfolio-media-manage"><strong>Current project media</strong><?php foreach ($itemMedia as $media): ?><label class="portfolio-media-row"><span><?php echo $media['media_type']==='video'?'Video':'Image'; ?>: <?php echo htmlspecialchars(basename(parse_url($media['media_url'],PHP_URL_PATH) ?: $media['media_url'])); ?></span><span><input type="checkbox" name="remove_media[]" value="<?php echo (int)$media['id']; ?>"> Remove</span></label><?php endforeach; ?></div><?php endif; ?>
-            <div class="portfolio-admin-two"><div class="form-group"><label class="form-label">Publication status</label><select class="form-control" name="status"><option value="draft" <?php echo ($item['status']??'published')==='draft'?'selected':''; ?>>Draft</option><option value="published" <?php echo ($item['status']??'published')==='published'?'selected':''; ?>>Published</option></select></div><div class="form-group" style="display:flex;align-items:center;padding-top:25px;"><label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" name="is_featured" value="1" <?php echo (int)($item['is_featured']??0)===1?'checked':''; ?>> Featured</label></div></div>
-            <div class="portfolio-admin-actions"><button class="btn-primary" type="submit" name="save_portfolio" value="1">Save Project</button><button class="btn-secondary" type="submit" name="delete_portfolio" value="1" formnovalidate onclick="return confirm('Permanently delete this project and its uploaded media?')">Delete Project</button></div>
+            <div class="portfolio-admin-two"><div class="form-group"><label class="form-label">Publication status</label><select class="form-control" name="status"><option value="draft" <?php echo ($item['status']??'published')==='draft'?'selected':''; ?>>Draft</option><option value="published" <?php echo ($item['status']??'published')==='published'?'selected':''; ?>>Published</option></select></div><div class="form-group" style="display:flex;align-items:center;padding-top:25px;"><label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" name="is_featured" value="1" <?php echo (int)($item['is_featured'] ?? 0) === 1 ? 'checked' : ''; ?>> Featured project</label></div></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button class="btn-primary" type="submit" name="save_portfolio" value="1">Save Project</button>
+              <button type="submit" name="delete_portfolio" value="1" style="background:var(--danger);color:#fff;border:none;border-radius:6px;padding:10px 14px;font-weight:700;cursor:pointer;" onclick="return confirm('Delete this portfolio project and all of its uploaded media?')">Delete Project</button>
+            </div>
           </form>
         </article>
       <?php endforeach; ?>
@@ -642,6 +942,4 @@ require_once __DIR__ . '/includes/header.php';
   </section>
 </div>
 
-<?php
-require_once __DIR__ . '/includes/footer.php';
-?>
+<?php require_once __DIR__ . '/includes/footer.php'; ?>

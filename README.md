@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Denzil Media — Pure PHP, HTML, CSS, JavaScript & MySQL Web Application
 
 A full-featured personal multimedia business platform built strictly with:
@@ -53,3 +54,7 @@ Open `http://localhost:8000` in your web browser.
 - `database.sql` — Complete schema & seed dataset
 - `assets/css/style.css` — Solid color scheme with Poppins font (no gradients)
 - `assets/js/main.js` — Vanilla JavaScript helpers
+=======
+# Denzil-media
+>>>>>>> 1526597a81ab6c1835f609b7aa9dcc90f9559576
+# Denzil-media

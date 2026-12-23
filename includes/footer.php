@@ -13,7 +13,7 @@ if (isset($pdo) && $pdo) {
     <div class="footer-grid">
       <div class="footer-col">
         <div class="brand-logo" style="margin-bottom:16px;">
-          <div class="brand-icon">DM</div>
+          <div class="brand-icon"><img  class="brand-icon" src="./assets/images/denzillogo.jpg" alt="logo"></div>
           <div>
             <span class="brand-title">DENZIL MEDIA</span>
           </div>

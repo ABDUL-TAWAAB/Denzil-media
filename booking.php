@@ -1,6 +1,7 @@
 <?php
 $pageTitle = 'Book a Service';
 require_once __DIR__ . '/config/db.php';
+require_once __DIR__ . '/includes/email.php';
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -10,6 +11,10 @@ if (!is_array($currentUser) || empty($currentUser['id']) || ($currentUser['role'
 }
 
 $successMessage = '';
+if (isset($_SESSION['booking_success_message'])) {
+  $successMessage = $_SESSION['booking_success_message'];
+  unset($_SESSION['booking_success_message']);
+}
 $errorMessage = '';
 $services = [];
 if ($pdo) {
@@ -35,49 +40,83 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$currentUser) {
   exit();
 }
 
+if (empty($_SESSION['booking_csrf'])) {
+  $_SESSION['booking_csrf'] = bin2hex(random_bytes(32));
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_booking'])) {
+  $csrf = $_POST['csrf_token'] ?? '';
   $serviceSlug = $_POST['service_slug'] ?? ($validServices[0] ?? '');
-  $clientName  = $currentUser['name'];
-  $clientEmail = $currentUser['email'];
-  $clientPhone = $currentUser['phone'];
+  $clientName  = $currentUser['name'] ?? '';
+  $clientEmail = $currentUser['email'] ?? '';
+  $clientPhone = $currentUser['phone'] ?? '';
   $bookingDate = $_POST['booking_date'] ?? '';
-  $timeSlot    = $_POST['time_slot'] ?? '';
-  $location    = trim($_POST['location'] ?? 'Kumasi');
-  $eventType   = trim($_POST['event_type'] ?? 'Project');
+  $timeSlot    = trim($_POST['time_slot'] ?? '');
+  $location    = trim($_POST['location'] ?? '');
+  $eventType   = trim($_POST['event_type'] ?? '');
   $duration    = (float)($_POST['duration_multiplier'] ?? 1);
   $notes       = trim($_POST['notes'] ?? '');
+  $dateObject = DateTime::createFromFormat('Y-m-d', $bookingDate);
 
-  if (!in_array($duration, [1, 1.5, 2], true)) {
-    $duration = 1;
-  }
-
-  $selectedService = null;
-  foreach ($services as $service) {
-    if ($service['slug'] === $serviceSlug) {
-      $selectedService = $service;
-      break;
-    }
-  }
-
-  if (!$selectedService) {
-    $errorMessage = 'Please select an available service.';
+  if (!hash_equals($_SESSION['booking_csrf'] ?? '', $csrf)) {
+    $errorMessage = 'The booking form expired and this submission was not processed. If you already received a booking confirmation, check your client portal before submitting again; otherwise refresh and try again.';
+  } elseif (!in_array($duration, [1, 1.5, 2])) {
+    $errorMessage = 'Please select a valid duration option.';
+  } elseif (!$dateObject || $dateObject->format('Y-m-d') !== $bookingDate || $bookingDate < date('Y-m-d')) {
+    $errorMessage = 'Please select a valid future booking date.';
+  } elseif (strlen($location) < 3 || strlen($location) > 255 || strlen($eventType) < 3 || strlen($eventType) > 150 || strlen($notes) > 3000) {
+    $errorMessage = 'Check your location, event type, and booking notes.';
   } else {
-    $serviceName = $selectedService['name'];
-    $totalAmount = (float)$selectedService['starting_price'] * $duration;
-    $bookingRef  = 'DM-' . strtoupper(bin2hex(random_bytes(4)));
+    $selectedService = null;
+    foreach ($services as $service) {
+      if ($service['slug'] === $serviceSlug) { $selectedService = $service; break; }
+    }
 
-    if ($pdo) {
-      try {
-        $stmt = $pdo->prepare("INSERT INTO bookings (user_id, booking_ref, client_name, client_email, client_phone, service_name, package_name, booking_date, time_slot, location, event_type, total_amount, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)");
-        $stmt->execute([
-          $currentUser['id'], $bookingRef, $clientName, $clientEmail, $clientPhone, $serviceName, $serviceName, $bookingDate, $timeSlot, $location, $eventType, $totalAmount, $notes
-        ]);
-        $successMessage = "Your booking request has been recorded with reference <strong>$bookingRef</strong>. Our team will verify your schedule and contact you at " . htmlspecialchars($clientPhone) . ' / ' . htmlspecialchars($clientEmail) . '.';
-      } catch (PDOException $e) {
-        $errorMessage = 'We could not save your booking right now. Please try again shortly.';
-      }
+    if (!$selectedService) {
+      $errorMessage = 'Please select an available service.';
     } else {
-      $errorMessage = 'Booking is temporarily unavailable. Please try again shortly.';
+      $serviceName = $selectedService['name'];
+      $packageName = trim($selectedService['duration_label'] ?: $serviceName);
+      $totalAmount = (float)$selectedService['starting_price'] * $duration;
+      $bookingRef = 'DM-' . strtoupper(bin2hex(random_bytes(4)));
+
+      if (!$pdo) {
+        $errorMessage = 'Booking is temporarily unavailable. Please try again shortly.';
+      } else {
+        try {
+          $stmt = $pdo->prepare("INSERT INTO bookings (user_id, booking_ref, client_name, client_email, client_phone, service_name, package_name, booking_date, time_slot, location, event_type, total_amount, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)");
+          $stmt->execute([$currentUser['id'], $bookingRef, $clientName, $clientEmail, $clientPhone, $serviceName, $packageName, $bookingDate, $timeSlot, $location, $eventType, $totalAmount, $notes ?: null]);
+          $bookingId = (int)$pdo->lastInsertId();
+
+          $booking = [
+            'id' => $bookingId, 'booking_ref' => $bookingRef, 'client_name' => $clientName,
+            'client_email' => $clientEmail, 'client_phone' => $clientPhone, 'service_name' => $serviceName,
+            'package_name' => $packageName, 'booking_date' => $bookingDate, 'time_slot' => $timeSlot,
+            'location' => $location, 'event_type' => $eventType, 'total_amount' => $totalAmount,
+            'status' => 'Pending', 'notes' => $notes
+          ];
+
+          $adminEmail = getenv('ADMIN_NOTIFICATION_EMAIL') ?: '';
+          if ($adminEmail && filter_var($adminEmail, FILTER_VALIDATE_EMAIL)) {
+            $adminSent = denzilSendBookingEmail($adminEmail, 'Denzil Media Administrator', 'New booking ' . $bookingRef, $booking, true);
+            if ($adminSent) $pdo->prepare('UPDATE bookings SET admin_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
+          } else {
+            denzilMailLog('Admin notification email was not configured for booking ' . $bookingRef);
+          }
+
+          $customerSent = denzilSendBookingEmail($clientEmail, $clientName, 'Booking received - ' . $bookingRef, $booking, false);
+          if ($customerSent) $pdo->prepare('UPDATE bookings SET customer_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
+
+          $_SESSION['booking_csrf'] = bin2hex(random_bytes(32));
+          $successMessage = "Your booking request has been recorded with reference <strong>$bookingRef</strong>. Your booking is pending administrator confirmation. We will contact you at " . htmlspecialchars($clientPhone) . ' / ' . htmlspecialchars($clientEmail) . '.';
+          $_SESSION['booking_success_message'] = $successMessage;
+          header('Location: booking.php?service=' . urlencode($serviceSlug));
+          exit();
+        } catch (Throwable $e) {
+          denzilMailLog('Booking submission failed: ' . $e->getMessage());
+          $errorMessage = 'We could not save your booking right now. Please try again shortly.';
+        }
+      }
     }
   }
 }
@@ -118,6 +157,7 @@ require_once __DIR__ . '/includes/header.php';
   <?php else: ?>
   <div style="max-width:720px;margin:0 auto;background-color:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:32px;">
     <form method="POST">
+      <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['booking_csrf']); ?>">
       <!-- Service Selection -->
       <div class="form-group">
         <label class="form-label">Select Service</label>

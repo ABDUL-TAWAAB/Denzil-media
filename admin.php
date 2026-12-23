@@ -2,6 +2,7 @@
 $pageTitle = 'Admin Portal';
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/event_helpers.php';
+require_once __DIR__ . '/includes/email.php';
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -456,7 +457,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_portfolio']) ||
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
-    $bookingId = (int)$_POST['booking_id'];
+  $bookingId = (int)$_POST['booking_id'];
   $newStatus = $_POST['new_status'] ?? '';
   $csrfToken = $_POST['csrf_token'] ?? '';
 
@@ -468,19 +469,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
     $_SESSION['admin_status_message'] = 'Select a valid booking and status.';
   } else {
     try {
-      $check = $pdo->prepare('SELECT id FROM bookings WHERE id = ?');
+      $check = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
       $check->execute([$bookingId]);
-      if (!$check->fetchColumn()) {
+      $booking = $check->fetch(PDO::FETCH_ASSOC);
+      if (!$booking) {
         $_SESSION['admin_status_message'] = 'That booking was not found. Refresh the page and try again.';
       } else {
-        $stmt = $pdo->prepare('UPDATE bookings SET status = ? WHERE id = ?');
+        $oldStatus = $booking['status'] ?? 'Pending';
+        $stmt = $pdo->prepare('UPDATE bookings SET status = ?, admin_seen_at = COALESCE(admin_seen_at, NOW()) WHERE id = ?');
         $stmt->execute([$newStatus, $bookingId]);
+        $booking['status'] = $newStatus;
+
+        if ($oldStatus !== $newStatus && in_array($newStatus, ['Confirmed', 'Rescheduled', 'Cancelled'], true)) {
+          denzilSendBookingEmail($booking['client_email'], $booking['client_name'], 'Booking ' . strtolower($newStatus) . ' - ' . $booking['booking_ref'], $booking, false);
+        }
         $_SESSION['admin_status_message'] = 'Booking status updated to ' . $newStatus . '.';
       }
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
+      denzilMailLog('Booking status update failed: ' . $e->getMessage());
       $_SESSION['admin_status_message'] = 'The booking status could not be updated. Please check the database and try again.';
     }
-    }
+  }
 
   header('Location: admin.php');
   exit();
@@ -577,6 +586,16 @@ require_once __DIR__ . '/includes/header.php';
       <h1 class="section-title" style="margin-bottom:4px;">Operations Center</h1>
       <p class="section-desc">Manage clients, bookings, and financial performance in Ghana Cedis.</p>
     </div>
+    <div id="booking-notification" style="position:relative;margin-left:auto;margin-bottom:16px;width:max-content;">
+      <button id="booking-bell" type="button" aria-label="Booking notifications" aria-expanded="false" style="position:relative;border:1px solid var(--border);background:var(--bg-card);color:#fff;border-radius:8px;padding:10px 12px;cursor:pointer;font-size:18px;">
+        &#128276;
+        <span id="booking-unread-count" style="display:none;position:absolute;top:-7px;right:-7px;min-width:20px;height:20px;border-radius:10px;background:#ef4444;color:#fff;font-size:11px;font-weight:800;text-align:center;line-height:20px;">0</span>
+      </button>
+      <div id="booking-notification-panel" style="display:none;position:absolute;right:0;top:46px;width:min(360px,calc(100vw - 32px));z-index:50;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:12px;box-shadow:0 16px 40px rgba(0,0,0,.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><strong style="color:#fff;">Recent bookings</strong><button id="mark-bookings-read" type="button" class="btn-secondary" style="padding:6px 8px;font-size:11px;">Mark all read</button></div>
+        <div id="booking-notification-list" style="display:grid;gap:8px;"></div>
+      </div>
+    </div>
   </div>
 
   <?php if ($statusMessage): ?>
@@ -637,8 +656,8 @@ require_once __DIR__ . '/includes/header.php';
             <tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:24px;">No bookings have been submitted yet.</td></tr>
           <?php endif; ?>
           <?php foreach ($bookings as $b): ?>
-            <tr>
-              <td><strong style="color:var(--accent);"><?php echo htmlspecialchars($b['booking_ref']); ?></strong></td>
+            <tr<?php echo empty($b['admin_seen_at']) ? ' style="background:rgba(250,204,21,.07);"' : ''; ?>>
+              <td><strong style="color:var(--accent);"><?php echo htmlspecialchars($b['booking_ref']); ?></strong><?php if (empty($b['admin_seen_at'])): ?> <span class="badge badge-pending" style="margin-left:6px;">NEW</span><?php endif; ?></td>
               <td>
                 <div style="font-weight:600;color:#fff;"><?php echo htmlspecialchars($b['client_name']); ?></div>
                 <div style="font-size:11px;color:var(--text-sub);"><?php echo htmlspecialchars($b['client_phone']); ?></div>
@@ -924,7 +943,6 @@ require_once __DIR__ . '/includes/header.php';
             <div class="form-group"><label class="form-label">Title</label><input class="form-control" name="title" maxlength="200" required value="<?php echo htmlspecialchars($item['title']); ?>"></div>
             <div class="form-group"><label class="form-label">Category</label><select class="form-control" name="category"><?php foreach ($portfolioCategories as $category): ?><option value="<?php echo htmlspecialchars($category); ?>" <?php echo $item['category']===$category?'selected':''; ?>><?php echo htmlspecialchars($category === 'Video Podcasting' ? 'Podcast' : ($category === 'Events' ? 'Event' : $category)); ?></option><?php endforeach; ?></select></div>
             <div class="portfolio-admin-two"><div class="form-group"><label class="form-label">Client</label><input class="form-control" name="client_name" maxlength="150" value="<?php echo htmlspecialchars($item['client_name'] ?? ''); ?>"></div><div class="form-group"><label class="form-label">Location</label><input class="form-control" name="location" maxlength="150" value="<?php echo htmlspecialchars($item['location'] ?? ''); ?>"></div></div>
-            <div class="form-group"><label class="form-label">Description</label><textarea class="form-control" name="description" rows="3"><?php echo htmlspecialchars($item['description'] ?? ''); ?></textarea></div>
             <div class="form-group"><label class="form-label">Replace cover image (optional)</label><input class="form-control" name="cover_image" type="file" accept="image/jpeg,image/png,image/webp"></div>
             <div class="form-group"><label class="form-label">Add gallery images</label><input class="form-control" name="gallery_images[]" type="file" accept="image/jpeg,image/png,image/webp" multiple></div>
             <div class="form-group"><label class="form-label">Add video files (MP4, WebM, MOV; max 50 MB each)</label><input class="form-control" name="video_files[]" type="file" accept="video/mp4,video/webm,video/quicktime" multiple></div>
@@ -941,5 +959,47 @@ require_once __DIR__ . '/includes/header.php';
     </div>
   </section>
 </div>
+
+<script>
+(function(){
+  const bell=document.getElementById('booking-bell');
+  const panel=document.getElementById('booking-notification-panel');
+  const countEl=document.getElementById('booking-unread-count');
+  const listEl=document.getElementById('booking-notification-list');
+  if(!bell||!panel||!countEl||!listEl)return;
+
+  function escapeHtml(value){const div=document.createElement('div');div.textContent=String(value||'');return div.innerHTML;}
+
+  async function refreshNotifications(){
+    try{
+      const response=await fetch('booking_notifications.php',{credentials:'same-origin',cache:'no-store'});
+      if(!response.ok)return;
+      const data=await response.json();
+      const unread=parseInt(data.unread||0,10);
+      countEl.textContent=unread;
+      countEl.style.display=unread>0?'block':'none';
+      listEl.innerHTML='';
+      (data.recent||[]).forEach(booking=>{
+        const item=document.createElement('div');
+        const unreadItem=!booking.admin_seen_at;
+        item.style='padding:10px;border-radius:8px;background:'+(unreadItem?'rgba(250,204,21,.08)':'var(--bg-surface)')+';border:1px solid '+(unreadItem?'#facc15':'var(--border)')+';';
+        item.innerHTML='<div style="font-weight:700;color:#fff;">'+escapeHtml(booking.client_name)+' — '+escapeHtml(booking.service_name)+'</div><div style="font-size:11px;color:var(--text-sub);margin-top:3px;">'+escapeHtml(booking.booking_ref)+' • '+escapeHtml(booking.booking_date)+' • GHS '+parseFloat(booking.total_amount).toFixed(2)+'</div>'; 
+        listEl.appendChild(item);
+      });
+    }catch(error){}
+  }
+
+  bell.addEventListener('click',()=>{const open=panel.style.display==='block';panel.style.display=open?'none':'block';bell.setAttribute('aria-expanded',open?'false':'true');if(!open)refreshNotifications();});
+  document.getElementById('mark-bookings-read').addEventListener('click',async()=>{
+    const form=new URLSearchParams();
+    form.set('csrf_token','<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>');
+    await fetch('booking_notifications.php?action=mark_seen',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:form.toString()});
+    countEl.textContent='0';countEl.style.display='none';refreshNotifications();
+  });
+  document.addEventListener('click',event=>{if(!bell.contains(event.target)&&!panel.contains(event.target))panel.style.display='none';});
+  refreshNotifications();
+  setInterval(refreshNotifications,15000);
+})();
+</script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

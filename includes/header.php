@@ -18,7 +18,7 @@ $currentUser = $_SESSION['user'] ?? null;
 <header class="site-header">
   <div class="container nav-container">
     <a href="index.php" class="brand-logo">
-      <div class="brand-icon"><img  class="brand-icon" src="./assets/images/denzillogo.png" alt="logo"></div>
+      <div class="brand-icon"><img  class="brand-icon" src="./assets/images/denzillogo.jpg" alt="logo"></div>
       <div>
         <span class="brand-title">DENZIL MEDIA</span>
         <span class="brand-sub">Where Quality Meet Creativity </span>

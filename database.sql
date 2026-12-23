@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS `bookings` (
   `total_amount` DECIMAL(10, 2) NOT NULL,
   `status` ENUM('Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled') DEFAULT 'Pending',
   `notes` TEXT,
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `admin_seen_at` DATETIME NULL,
+  `admin_email_sent_at` DATETIME NULL,
+  `customer_email_sent_at` DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Portfolio projects table

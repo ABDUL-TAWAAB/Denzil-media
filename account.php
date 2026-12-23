@@ -2,6 +2,7 @@
 $pageTitle = 'Client Portal';
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/email.php';
+require_once __DIR__ . '/includes/booking_schedule.php';
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -49,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_booking'])) {
         $pdo->rollBack();
         $bookingActionMessage = 'This booking could not be canceled. It may not belong to you or may no longer be pending.';
       } else {
-        $stmt = $pdo->prepare("DELETE FROM bookings WHERE id = ? AND user_id = ? AND status = 'Pending'");
+        $stmt = $pdo->prepare("UPDATE bookings SET status = 'Cancelled' WHERE id = ? AND user_id = ? AND status = 'Pending'");
         $stmt->execute([$bookingId, $currentUser['id']]);
 
         if ($stmt->rowCount() === 1) {
@@ -59,11 +60,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_booking'])) {
           if (!filter_var($adminEmail, FILTER_VALIDATE_EMAIL)) {
             denzilMailLog('Client-cancelled booking notification not sent: ADMIN_NOTIFICATION_EMAIL is missing or invalid for ' . $cancelledBooking['booking_ref']);
             $bookingActionType = 'warning';
-            $bookingActionMessage = 'Your booking was removed, but the admin notification email is not configured. Please contact Denzil Media.';
+            $bookingActionMessage = 'Your booking was canceled, but the admin notification email is not configured. Please contact Denzil Media.';
           } else {
             $template = denzilEmailTemplate(
               'Pending Booking Cancelled by Client',
-              'A client cancelled the following pending booking. It has been removed from the client portal.',
+              'A client cancelled the following pending booking. Its status is now Cancelled.',
               [
                 'Booking reference' => $cancelledBooking['booking_ref'],
                 'Client name' => $cancelledBooking['client_name'],
@@ -78,7 +79,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_booking'])) {
                 'Total amount' => 'GHS ' . number_format((float)$cancelledBooking['total_amount'], 2),
                 'Booking notes' => $cancelledBooking['notes'] ?: 'None',
               ],
-              'This booking was deleted after the client cancelled it.'
+              'The booking record is retained with Cancelled status for administrative history.'
             );
 
             if (denzilSmtpSend($adminEmail, 'Denzil Media Administrator', 'Client cancelled booking ' . $cancelledBooking['booking_ref'], $template)) {
@@ -87,7 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_booking'])) {
             } else {
               denzilMailLog('Admin notification failed for client-cancelled booking ' . $cancelledBooking['booking_ref']);
               $bookingActionType = 'warning';
-              $bookingActionMessage = 'Your booking was removed, but the admin notification could not be sent. Please contact Denzil Media.';
+              $bookingActionMessage = 'Your booking was canceled, but the admin notification could not be sent. Please contact Denzil Media.';
             }
           }
         } else {
@@ -170,7 +171,7 @@ if ($pdo) {
               <td><?php echo htmlspecialchars($b['location']); ?></td>
               <td><strong>GH₵ <?php echo number_format((float)$b['total_amount'], 2); ?></strong></td>
               <td>
-                <span class="badge <?php echo $b['status'] === 'Confirmed' ? 'badge-confirmed' : ($b['status'] === 'Cancelled' ? 'badge-cancelled' : 'badge-pending'); ?>">
+                <span class="badge <?php echo htmlspecialchars(denzilBookingStatusBadgeClass((string)($b['status'] ?? ''))); ?>">
                   <?php echo htmlspecialchars($b['status']); ?>
                 </span>
               </td>

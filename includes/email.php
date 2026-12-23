@@ -52,7 +52,7 @@ function denzilEmailTemplate(string $title, string $intro, array $fields, string
     return [$html, $text];
 }
 
-function denzilSmtpSend(string $to, string $toName, string $subject, array $template): bool {
+function denzilSmtpSend(string $to, string $toName, string $subject, array $template, ?string $replyTo = null): bool {
     $host = getenv('SMTP_HOST') ?: '';
     $username = getenv('SMTP_USERNAME') ?: '';
     $password = getenv('SMTP_PASSWORD') ?: '';
@@ -80,7 +80,11 @@ function denzilSmtpSend(string $to, string $toName, string $subject, array $temp
         $mail->CharSet = PHPMailer::CHARSET_UTF8;
         $mail->setFrom($fromEmail, $fromName);
         $mail->addAddress($to, $toName);
-        $mail->addReplyTo($fromEmail, $fromName);
+        if ($replyTo !== null && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
+            $mail->addReplyTo($replyTo);
+        } else {
+            $mail->addReplyTo($fromEmail, $fromName);
+        }
         $mail->Subject = $subject;
         $mail->isHTML(true);
         $mail->Body = $template[0];
@@ -129,6 +133,10 @@ function denzilSendBookingEmail(string $to, string $toName, string $subject, arr
             $title = 'Your Booking Has Been Cancelled';
             $intro = 'Denzil Media has cancelled this booking.';
             $closing = 'Contact us if you would like to submit a new booking request.';
+        } elseif ($status === 'Rejected') {
+            $title = 'Your Booking Request Was Not Approved';
+            $intro = 'Unfortunately, Denzil Media could not approve this booking request.';
+            $closing = 'Please contact us if you would like help choosing another date or time.';
         } else {
             $title = 'Your Booking Status Has Been Updated';
             $intro = 'Your Denzil Media booking status is now ' . strtoupper($status) . '.';

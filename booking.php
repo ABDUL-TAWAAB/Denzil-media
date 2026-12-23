@@ -2,6 +2,9 @@
 $pageTitle = 'Book a Service';
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/email.php';
+require_once __DIR__ . '/includes/booking_schedule.php';
+date_default_timezone_set('Africa/Accra');
+$bookingTimezone = new DateTimeZone('Africa/Accra');
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -16,6 +19,11 @@ if (isset($_SESSION['booking_success_message'])) {
   unset($_SESSION['booking_success_message']);
 }
 $errorMessage = '';
+$postedSubmissionToken = $_POST['submission_token'] ?? null;
+$submissionTokenIsValid = is_string($postedSubmissionToken) && preg_match('/\A[a-f0-9]{64}\z/', $postedSubmissionToken) === 1;
+$submissionToken = $submissionTokenIsValid ? $postedSubmissionToken : bin2hex(random_bytes(32));
+$durationOptions = ['1' => 1, '1.5' => 1.5, '2' => 2];
+$timeWindows = denzilBookingTimeWindows();
 $services = [];
 if ($pdo) {
   try {
@@ -26,13 +34,19 @@ if ($pdo) {
 }
 
 $validServices = array_column($services, 'slug');
-$preselected = $_GET['service'] ?? ($validServices[0] ?? '');
+$postedServiceSlug = $_POST['service_slug'] ?? '';
+$preselected = $_GET['service'] ?? (is_string($postedServiceSlug) ? $postedServiceSlug : ($validServices[0] ?? ''));
 if (!in_array($preselected, $validServices, true)) {
   $preselected = $validServices[0] ?? '';
 }
+$formBookingDate = is_string($_POST['booking_date'] ?? null)
+  ? $_POST['booking_date']
+  : date('Y-m-d', strtotime('+3 days'));
+$formTimeSlot = is_string($_POST['time_slot'] ?? null) ? $_POST['time_slot'] : '';
+$formDuration = is_string($_POST['duration_multiplier'] ?? null) ? $_POST['duration_multiplier'] : '1';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$currentUser) {
-  $requestedService = $_POST['service_slug'] ?? ($validServices[0] ?? '');
+  $requestedService = is_string($postedServiceSlug) ? $postedServiceSlug : ($validServices[0] ?? '');
   if (!in_array($requestedService, $validServices, true)) {
     $requestedService = $validServices[0] ?? '';
   }
@@ -46,26 +60,39 @@ if (empty($_SESSION['booking_csrf'])) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_booking'])) {
   $csrf = $_POST['csrf_token'] ?? '';
-  $serviceSlug = $_POST['service_slug'] ?? ($validServices[0] ?? '');
+  $serviceSlug = is_string($postedServiceSlug) ? $postedServiceSlug : '';
   $clientName  = $currentUser['name'] ?? '';
   $clientEmail = $currentUser['email'] ?? '';
   $clientPhone = $currentUser['phone'] ?? '';
-  $bookingDate = $_POST['booking_date'] ?? '';
-  $timeSlot    = trim($_POST['time_slot'] ?? '');
-  $location    = trim($_POST['location'] ?? '');
-  $eventType   = trim($_POST['event_type'] ?? '');
-  $duration    = (float)($_POST['duration_multiplier'] ?? 1);
-  $notes       = trim($_POST['notes'] ?? '');
-  $dateObject = DateTime::createFromFormat('Y-m-d', $bookingDate);
+  $bookingDate = is_string($_POST['booking_date'] ?? null) ? $_POST['booking_date'] : '';
+  $timeSlot = is_string($_POST['time_slot'] ?? null) ? trim($_POST['time_slot']) : '';
+  $location = is_string($_POST['location'] ?? null) ? trim($_POST['location']) : '';
+  $eventType = is_string($_POST['event_type'] ?? null) ? trim($_POST['event_type']) : '';
+  $durationValue = is_string($_POST['duration_multiplier'] ?? null) ? $_POST['duration_multiplier'] : '';
+  $notes = is_string($_POST['notes'] ?? null) ? trim($_POST['notes']) : '';
+  $dateObject = DateTimeImmutable::createFromFormat('!Y-m-d', $bookingDate, $bookingTimezone);
+  $dateErrors = DateTimeImmutable::getLastErrors();
+  $dateHasNoErrors = $dateErrors === false;
+  if (is_array($dateErrors)) {
+    $dateHasNoErrors = $dateErrors['warning_count'] === 0 && $dateErrors['error_count'] === 0;
+  }
+  $dateIsValid = $dateObject
+    && $dateObject->format('Y-m-d') === $bookingDate
+    && $dateHasNoErrors;
+  $today = new DateTimeImmutable('today', $bookingTimezone);
 
-  if (!hash_equals($_SESSION['booking_csrf'] ?? '', $csrf)) {
+  if (!is_string($csrf) || !hash_equals($_SESSION['booking_csrf'] ?? '', $csrf)) {
     $errorMessage = 'The booking form expired and this submission was not processed. If you already received a booking confirmation, check your client portal before submitting again; otherwise refresh and try again.';
-  } elseif (!in_array($duration, [1, 1.5, 2])) {
+  } elseif (!$submissionTokenIsValid) {
+    $errorMessage = 'This booking form is invalid. Refresh the page and try again.';
+  } elseif (!array_key_exists($durationValue, $durationOptions)) {
     $errorMessage = 'Please select a valid duration option.';
-  } elseif (!$dateObject || $dateObject->format('Y-m-d') !== $bookingDate || $bookingDate < date('Y-m-d')) {
+  } elseif (!$dateIsValid || $dateObject < $today) {
     $errorMessage = 'Please select a valid future booking date.';
   } elseif (strlen($location) < 3 || strlen($location) > 255 || strlen($eventType) < 3 || strlen($eventType) > 150 || strlen($notes) > 3000) {
     $errorMessage = 'Check your location, event type, and booking notes.';
+  } elseif (!isset($timeWindows[$timeSlot])) {
+    $errorMessage = 'Please select a valid booking time window.';
   } else {
     $selectedService = null;
     foreach ($services as $service) {
@@ -77,42 +104,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_booking'])) {
     } else {
       $serviceName = $selectedService['name'];
       $packageName = trim($selectedService['duration_label'] ?: $serviceName);
-      $totalAmount = (float)$selectedService['starting_price'] * $duration;
-      $bookingRef = 'DM-' . strtoupper(bin2hex(random_bytes(4)));
+      $serviceId = (int)$selectedService['id'];
+      $totalAmount = (float)$selectedService['starting_price'] * $durationOptions[$durationValue];
+      $startTime = $timeWindows[$timeSlot]['start'];
+      $endTime = $timeWindows[$timeSlot]['end'];
 
       if (!$pdo) {
         $errorMessage = 'Booking is temporarily unavailable. Please try again shortly.';
       } else {
         try {
-          $stmt = $pdo->prepare("INSERT INTO bookings (user_id, booking_ref, client_name, client_email, client_phone, service_name, package_name, booking_date, time_slot, location, event_type, total_amount, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)");
-          $stmt->execute([$currentUser['id'], $bookingRef, $clientName, $clientEmail, $clientPhone, $serviceName, $packageName, $bookingDate, $timeSlot, $location, $eventType, $totalAmount, $notes ?: null]);
-          $bookingId = (int)$pdo->lastInsertId();
+          $pdo->beginTransaction();
 
-          $booking = [
-            'id' => $bookingId, 'booking_ref' => $bookingRef, 'client_name' => $clientName,
-            'client_email' => $clientEmail, 'client_phone' => $clientPhone, 'service_name' => $serviceName,
-            'package_name' => $packageName, 'booking_date' => $bookingDate, 'time_slot' => $timeSlot,
-            'location' => $location, 'event_type' => $eventType, 'total_amount' => $totalAmount,
-            'status' => 'Pending', 'notes' => $notes
-          ];
-
-          $adminEmail = getenv('ADMIN_NOTIFICATION_EMAIL') ?: '';
-          if ($adminEmail && filter_var($adminEmail, FILTER_VALIDATE_EMAIL)) {
-            $adminSent = denzilSendBookingEmail($adminEmail, 'Denzil Media Administrator', 'New booking ' . $bookingRef, $booking, true);
-            if ($adminSent) $pdo->prepare('UPDATE bookings SET admin_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
-          } else {
-            denzilMailLog('Admin notification email was not configured for booking ' . $bookingRef);
+          denzilLockBookingDate($pdo, $bookingDate);
+          $existingReference = denzilFindBookingBySubmissionToken($pdo, $submissionToken, (int)$currentUser['id']);
+          if ($existingReference) {
+            $pdo->commit();
+            $_SESSION['booking_success_message'] = 'Your booking request has already been received. Please avoid submitting it again. Reference: ' . htmlspecialchars($existingReference);
+            header('Location: booking.php?service=' . urlencode($serviceSlug));
+            exit();
           }
 
-          $customerSent = denzilSendBookingEmail($clientEmail, $clientName, 'Booking received - ' . $bookingRef, $booking, false);
-          if ($customerSent) $pdo->prepare('UPDATE bookings SET customer_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
+          $stmt = $pdo->prepare('SELECT id FROM services WHERE id = ? AND is_active = 1 FOR UPDATE');
+          $stmt->execute([$serviceId]);
+          if (!$stmt->fetchColumn()) {
+            $pdo->rollBack();
+            $errorMessage = 'That service is no longer available. Please refresh the page and try again.';
+          } else {
+            $conflict = denzilFindBookingConflict($pdo, $serviceId, $bookingDate, $startTime, $endTime);
+            if ($conflict) {
+              $pdo->rollBack();
+              $errorMessage = 'Sorry, this time slot is no longer available. Please select another date or time.';
+            } else {
+              $bookingRef = 'DM-' . strtoupper(bin2hex(random_bytes(4)));
+              $stmt = $pdo->prepare("INSERT INTO bookings (booking_ref, submission_token, user_id, service_id, client_name, client_email, client_phone, service_name, package_name, booking_date, time_slot, start_time, end_time, location, event_type, total_amount, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)");
+              $stmt->execute([
+                $bookingRef, $submissionToken, $currentUser['id'], $serviceId,
+                $clientName, $clientEmail, $clientPhone, $serviceName, $packageName,
+                $bookingDate, $timeSlot, $startTime, $endTime, $location, $eventType,
+                $totalAmount, $notes ?: null,
+              ]);
+              $bookingId = (int)$pdo->lastInsertId();
+              $pdo->commit();
 
-          $_SESSION['booking_csrf'] = bin2hex(random_bytes(32));
-          $successMessage = "Your booking request has been recorded with reference <strong>$bookingRef</strong>. Your booking is pending administrator confirmation. We will contact you at " . htmlspecialchars($clientPhone) . ' / ' . htmlspecialchars($clientEmail) . '.';
-          $_SESSION['booking_success_message'] = $successMessage;
-          header('Location: booking.php?service=' . urlencode($serviceSlug));
-          exit();
+              $booking = [
+                'id' => $bookingId, 'booking_ref' => $bookingRef, 'client_name' => $clientName,
+                'client_email' => $clientEmail, 'client_phone' => $clientPhone, 'service_name' => $serviceName,
+                'package_name' => $packageName, 'booking_date' => $bookingDate, 'time_slot' => $timeSlot,
+                'start_time' => $startTime, 'end_time' => $endTime, 'location' => $location,
+                'event_type' => $eventType, 'total_amount' => $totalAmount, 'status' => 'Pending', 'notes' => $notes,
+              ];
+
+              $adminEmail = getenv('ADMIN_NOTIFICATION_EMAIL') ?: '';
+              if ($adminEmail && filter_var($adminEmail, FILTER_VALIDATE_EMAIL)) {
+                if (denzilSendBookingEmail($adminEmail, 'Denzil Media Administrator', 'New booking ' . $bookingRef, $booking, true)) {
+                  try {
+                    $pdo->prepare('UPDATE bookings SET admin_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
+                  } catch (PDOException $e) {
+                    denzilMailLog('Admin email status could not be recorded for booking ' . $bookingRef);
+                  }
+                }
+              } else {
+                denzilMailLog('Admin notification email was not configured for booking ' . $bookingRef);
+              }
+
+              if (denzilSendBookingEmail($clientEmail, $clientName, 'Booking received - ' . $bookingRef, $booking, false)) {
+                try {
+                  $pdo->prepare('UPDATE bookings SET customer_email_sent_at = NOW() WHERE id = ?')->execute([$bookingId]);
+                } catch (PDOException $e) {
+                  denzilMailLog('Customer email status could not be recorded for booking ' . $bookingRef);
+                }
+              }
+
+              $_SESSION['booking_success_message'] = "Your booking request has been recorded with reference <strong>$bookingRef</strong>. Your booking is pending administrator confirmation. We will contact you at " . htmlspecialchars($clientPhone) . ' / ' . htmlspecialchars($clientEmail) . '.';
+              header('Location: booking.php?service=' . urlencode($serviceSlug));
+              exit();
+            }
+          }
         } catch (Throwable $e) {
+          if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+          }
+
+          $isDuplicateKey = $e instanceof PDOException
+            && isset($e->errorInfo[1])
+            && (int)$e->errorInfo[1] === 1062;
+          if ($isDuplicateKey) {
+            $existingReference = denzilFindBookingBySubmissionToken($pdo, $submissionToken, (int)$currentUser['id']);
+            if ($existingReference) {
+              $_SESSION['booking_success_message'] = 'Your booking request has already been received. Please avoid submitting it again. Reference: ' . htmlspecialchars($existingReference);
+              header('Location: booking.php?service=' . urlencode($serviceSlug));
+              exit();
+            }
+          }
+
           denzilMailLog('Booking submission failed: ' . $e->getMessage());
           $errorMessage = 'We could not save your booking right now. Please try again shortly.';
         }
@@ -156,8 +240,9 @@ require_once __DIR__ . '/includes/header.php';
     </div>
   <?php else: ?>
   <div style="max-width:720px;margin:0 auto;background-color:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:32px;">
-    <form method="POST">
+    <form method="POST" data-booking-form>
       <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['booking_csrf']); ?>">
+      <input type="hidden" name="submission_token" value="<?php echo htmlspecialchars($submissionToken); ?>">
       <!-- Service Selection -->
       <div class="form-group">
         <label class="form-label">Select Service</label>
@@ -173,23 +258,23 @@ require_once __DIR__ . '/includes/header.php';
       <div class="form-group">
         <label class="form-label">Duration & Coverage</label>
         <select name="duration_multiplier" id="duration_select" class="form-control">
-          <option value="1">Standard Session (Included base hours)</option>
-          <option value="1.5">Extended Session (1.5x coverage)</option>
-          <option value="2">Full Day Intensive (2x coverage)</option>
+          <option value="1" <?php echo $formDuration === '1' ? 'selected' : ''; ?>>Standard Session (Included base hours)</option>
+          <option value="1.5" <?php echo $formDuration === '1.5' ? 'selected' : ''; ?>>Extended Session (1.5x coverage)</option>
+          <option value="2" <?php echo $formDuration === '2' ? 'selected' : ''; ?>>Full Day Intensive (2x coverage)</option>
         </select>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
         <div class="form-group">
           <label class="form-label">Preferred Date</label>
-          <input type="date" name="booking_date" class="form-control" required value="<?php echo date('Y-m-d', strtotime('+3 days')); ?>">
+          <input type="date" name="booking_date" class="form-control" required min="<?php echo date('Y-m-d'); ?>" value="<?php echo htmlspecialchars($formBookingDate); ?>">
         </div>
         <div class="form-group">
           <label class="form-label">Time Window</label>
           <select name="time_slot" class="form-control" required>
-            <option value="Morning (9:00 AM - 1:00 PM)">Morning (9:00 AM - 1:00 PM)</option>
-            <option value="Afternoon (2:00 PM - 6:00 PM)">Afternoon (2:00 PM - 6:00 PM)</option>
-            <option value="Golden Hour / Sunset (4:00 PM - 7:00 PM)">Sunset (4:00 PM - 7:00 PM)</option>
+            <option value="Morning (9:00 AM - 1:00 PM)" <?php echo $formTimeSlot === 'Morning (9:00 AM - 1:00 PM)' ? 'selected' : ''; ?>>Morning (9:00 AM - 1:00 PM)</option>
+            <option value="Afternoon (2:00 PM - 6:00 PM)" <?php echo $formTimeSlot === 'Afternoon (2:00 PM - 6:00 PM)' ? 'selected' : ''; ?>>Afternoon (2:00 PM - 6:00 PM)</option>
+            <option value="Golden Hour / Sunset (4:00 PM - 7:00 PM)" <?php echo $formTimeSlot === 'Golden Hour / Sunset (4:00 PM - 7:00 PM)' ? 'selected' : ''; ?>>Sunset (4:00 PM - 7:00 PM)</option>
           </select>
         </div>
       </div>

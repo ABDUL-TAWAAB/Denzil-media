@@ -3,6 +3,7 @@ $pageTitle = 'Admin Portal';
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/event_helpers.php';
 require_once __DIR__ . '/includes/email.php';
+require_once __DIR__ . '/includes/booking_schedule.php';
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
 }
@@ -11,7 +12,7 @@ if (empty($_SESSION['user']['id']) || ($_SESSION['user']['role'] ?? '') !== 'adm
   exit();
 }
 
-$allowedStatuses = ['Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled'];
+$allowedStatuses = ['Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled', 'Rejected'];
 $serviceCategories = ['Photography', 'Videography', 'Video Podcasting'];
 $portfolioCategories = ['Photography', 'Videography', 'Video Podcasting', 'Events'];
 $statusMessage = $_SESSION['admin_status_message'] ?? '';
@@ -457,37 +458,76 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_portfolio']) ||
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
-  $bookingId = (int)$_POST['booking_id'];
+  $bookingId = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
   $newStatus = $_POST['new_status'] ?? '';
   $csrfToken = $_POST['csrf_token'] ?? '';
 
-  if (!hash_equals($_SESSION['admin_status_csrf'] ?? '', $csrfToken)) {
+  if (!is_string($csrfToken) || !hash_equals($_SESSION['admin_status_csrf'] ?? '', $csrfToken)) {
     $_SESSION['admin_status_message'] = 'The form expired. Please try the update again.';
   } elseif (!$pdo) {
     $_SESSION['admin_status_message'] = 'The database is unavailable. The booking status was not changed.';
-  } elseif ($bookingId < 1 || !in_array($newStatus, $allowedStatuses, true)) {
+  } elseif ($bookingId === false || !is_string($newStatus) || !in_array($newStatus, $allowedStatuses, true)) {
     $_SESSION['admin_status_message'] = 'Select a valid booking and status.';
   } else {
+    $bookingForEmail = null;
     try {
-      $check = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
+      $pdo->beginTransaction();
+      $check = $pdo->prepare('SELECT * FROM bookings WHERE id = ? FOR UPDATE');
       $check->execute([$bookingId]);
       $booking = $check->fetch(PDO::FETCH_ASSOC);
       if (!$booking) {
+        $pdo->rollBack();
         $_SESSION['admin_status_message'] = 'That booking was not found. Refresh the page and try again.';
       } else {
         $oldStatus = $booking['status'] ?? 'Pending';
-        $stmt = $pdo->prepare('UPDATE bookings SET status = ?, admin_seen_at = COALESCE(admin_seen_at, NOW()) WHERE id = ?');
-        $stmt->execute([$newStatus, $bookingId]);
-        $booking['status'] = $newStatus;
+        $conflict = null;
+        $occupyingStatuses = ['Pending', 'Confirmed', 'Rescheduled'];
 
-        if ($oldStatus !== $newStatus && in_array($newStatus, ['Confirmed', 'Rescheduled', 'Cancelled'], true)) {
-          denzilSendBookingEmail($booking['client_email'], $booking['client_name'], 'Booking ' . strtolower($newStatus) . ' - ' . $booking['booking_ref'], $booking, false);
+        if ($oldStatus !== $newStatus && in_array($newStatus, $occupyingStatuses, true)) {
+          denzilLockBookingDate($pdo, $booking['booking_date']);
+          $serviceId = isset($booking['service_id']) ? (int)$booking['service_id'] : null;
+          if ($serviceId !== null) {
+            $serviceLock = $pdo->prepare('SELECT id FROM services WHERE id = ? FOR UPDATE');
+            $serviceLock->execute([$serviceId]);
+            if (!$serviceLock->fetchColumn()) {
+              $serviceId = null;
+            }
+          }
+
+          $timeWindow = denzilBookingTimeWindows()[$booking['time_slot']] ?? null;
+          $startTime = $booking['start_time'] ?: ($timeWindow['start'] ?? '00:00:00');
+          $endTime = $booking['end_time'] ?: ($timeWindow['end'] ?? '23:59:59');
+          $conflict = denzilFindBookingConflict($pdo, $serviceId, $booking['booking_date'], $startTime, $endTime, $bookingId);
         }
-        $_SESSION['admin_status_message'] = 'Booking status updated to ' . $newStatus . '.';
+
+        if ($conflict) {
+          $pdo->rollBack();
+          $conflictTime = $conflict['start_time'] && $conflict['end_time']
+            ? denzilFormatBookingTime($conflict['start_time']) . '–' . denzilFormatBookingTime($conflict['end_time'])
+            : $conflict['time_slot'];
+          $_SESSION['admin_status_message'] = 'Status not changed: this booking conflicts with ' . $conflict['booking_ref'] . ' on ' . $conflict['booking_date'] . ' (' . $conflictTime . '). Resolve that booking first.';
+        } else {
+          $stmt = $pdo->prepare('UPDATE bookings SET status = ?, admin_seen_at = COALESCE(admin_seen_at, NOW()) WHERE id = ?');
+          $stmt->execute([$newStatus, $bookingId]);
+          $pdo->commit();
+          $booking['status'] = $newStatus;
+          $bookingForEmail = $oldStatus !== $newStatus
+            && in_array($newStatus, ['Confirmed', 'Rescheduled', 'Cancelled', 'Rejected'], true)
+            ? $booking
+            : null;
+          $_SESSION['admin_status_message'] = 'Booking status updated to ' . $newStatus . '.';
+        }
       }
     } catch (Throwable $e) {
+      if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+      }
       denzilMailLog('Booking status update failed: ' . $e->getMessage());
       $_SESSION['admin_status_message'] = 'The booking status could not be updated. Please check the database and try again.';
+    }
+
+    if ($bookingForEmail) {
+      denzilSendBookingEmail($bookingForEmail['client_email'], $bookingForEmail['client_name'], 'Booking ' . strtolower($newStatus) . ' - ' . $bookingForEmail['booking_ref'], $bookingForEmail, false);
     }
   }
 
@@ -645,7 +685,7 @@ require_once __DIR__ . '/includes/header.php';
             <th>Reference</th>
             <th>Client</th>
             <th>Service</th>
-            <th>Date</th>
+            <th>Date / Time</th>
             <th>Amount</th>
             <th>Status</th>
             <th>Action</th>
@@ -655,7 +695,7 @@ require_once __DIR__ . '/includes/header.php';
           <?php if (empty($bookings)): ?>
             <tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:24px;">No bookings have been submitted yet.</td></tr>
           <?php endif; ?>
-          <?php foreach ($bookings as $b): ?>
+          <?php foreach ($bookings as $b): $statusBadge = denzilBookingStatusBadgeClass((string)($b['status'] ?? '')); $bookingInterval = !empty($b['start_time']) && !empty($b['end_time']) ? denzilFormatBookingTime($b['start_time']) . '–' . denzilFormatBookingTime($b['end_time']) : ($b['time_slot'] ?? 'Time not recorded'); ?>
             <tr<?php echo empty($b['admin_seen_at']) ? ' style="background:rgba(250,204,21,.07);"' : ''; ?>>
               <td><strong style="color:var(--accent);"><?php echo htmlspecialchars($b['booking_ref']); ?></strong><?php if (empty($b['admin_seen_at'])): ?> <span class="badge badge-pending" style="margin-left:6px;">NEW</span><?php endif; ?></td>
               <td>
@@ -663,10 +703,16 @@ require_once __DIR__ . '/includes/header.php';
                 <div style="font-size:11px;color:var(--text-sub);"><?php echo htmlspecialchars($b['client_phone']); ?></div>
               </td>
               <td><?php echo htmlspecialchars($b['service_name']); ?></td>
-              <td><?php echo htmlspecialchars($b['booking_date']); ?></td>
+              <td>
+                <div><?php echo htmlspecialchars($b['booking_date']); ?></div>
+                <div style="font-size:11px;color:var(--text-muted);"><?php echo htmlspecialchars($bookingInterval); ?></div>
+                <?php if ((empty($b['service_id']) || empty($b['start_time']) || empty($b['end_time'])) && in_array($b['status'], ['Pending', 'Confirmed', 'Rescheduled'], true)): ?>
+                  <span class="badge badge-schedule-review">Schedule review</span>
+                <?php endif; ?>
+              </td>
               <td><strong>GHS <?php echo number_format((float)$b['total_amount'], 2); ?></strong></td>
               <td>
-                <span class="badge <?php echo $b['status'] === 'Confirmed' ? 'badge-confirmed' : ($b['status'] === 'Cancelled' ? 'badge-cancelled' : 'badge-pending'); ?>">
+                <span class="badge <?php echo htmlspecialchars($statusBadge); ?>">
                   <?php echo htmlspecialchars($b['status']); ?>
                 </span>
               </td>
@@ -675,8 +721,8 @@ require_once __DIR__ . '/includes/header.php';
                   <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>">
                   <input type="hidden" name="booking_id" value="<?php echo (int)$b['id']; ?>">
                   <select name="new_status" style="background:var(--bg-surface);color:#fff;border:1px solid var(--border);border-radius:4px;padding:4px 8px;font-size:11px;">
-                    <?php foreach ($allowedStatuses as $status): ?>
-                      <option value="<?php echo htmlspecialchars($status); ?>" <?php echo $b['status'] === $status ? 'selected' : ''; ?>><?php echo htmlspecialchars($status); ?></option>
+                    <?php foreach ($allowedStatuses as $status): $statusLabel = $status === 'Confirmed' ? 'Confirmed (Approved)' : $status; ?>
+                      <option value="<?php echo htmlspecialchars($status); ?>" <?php echo $b['status'] === $status ? 'selected' : ''; ?>><?php echo htmlspecialchars($statusLabel); ?></option>
                     <?php endforeach; ?>
                   </select>
                   <button type="submit" name="update_status" style="background:var(--accent);color:#000;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">Update</button>

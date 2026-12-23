@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS `services` (
 CREATE TABLE IF NOT EXISTS `bookings` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `booking_ref` VARCHAR(32) NOT NULL UNIQUE,
+  `submission_token` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   `user_id` INT DEFAULT NULL,
+  `service_id` INT NULL,
   `client_name` VARCHAR(120) NOT NULL,
   `client_email` VARCHAR(150) NOT NULL,
   `client_phone` VARCHAR(40) NOT NULL,
@@ -45,15 +47,25 @@ CREATE TABLE IF NOT EXISTS `bookings` (
   `package_name` VARCHAR(120) NOT NULL,
   `booking_date` DATE NOT NULL,
   `time_slot` VARCHAR(40) NOT NULL,
+  `start_time` TIME NULL,
+  `end_time` TIME NULL,
   `location` VARCHAR(255) NOT NULL,
   `event_type` VARCHAR(150) NOT NULL,
   `total_amount` DECIMAL(10, 2) NOT NULL,
-  `status` ENUM('Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled') DEFAULT 'Pending',
+  `status` ENUM('Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled', 'Rejected') DEFAULT 'Pending',
   `notes` TEXT,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `admin_seen_at` DATETIME NULL,
   `admin_email_sent_at` DATETIME NULL,
-  `customer_email_sent_at` DATETIME NULL
+  `customer_email_sent_at` DATETIME NULL,
+  UNIQUE KEY `uq_booking_submission_token` (`submission_token`),
+  KEY `idx_booking_service_slot` (`service_id`, `booking_date`, `status`, `start_time`, `end_time`),
+  CONSTRAINT `fk_booking_service` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Serialize booking and approval checks for a date without deleting lock records.
+CREATE TABLE IF NOT EXISTS `booking_schedule_locks` (
+  `booking_date` DATE NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Portfolio projects table

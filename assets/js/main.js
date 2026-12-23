@@ -5,6 +5,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const durationSelect = document.getElementById('duration_select');
   const priceDisplay = document.getElementById('total_price_display');
   const priceInput = document.getElementById('total_amount_input');
+  const bookingForm = document.querySelector('[data-booking-form]');
+
+  if (bookingForm) {
+    const submitButton = bookingForm.querySelector('button[name="submit_booking"]');
+    bookingForm.addEventListener('submit', () => {
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.textContent = 'Submitting...';
+        bookingForm.setAttribute('aria-busy', 'true');
+      }
+    });
+  }
 
   const baseRates = {
     'srv-photo': 1800,

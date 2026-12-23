@@ -472,6 +472,27 @@ a {
   color: var(--danger);
 }
 
+.badge-rejected {
+  background-color: rgba(249, 115, 22, 0.15);
+  color: #fb923c;
+}
+
+.badge-rescheduled {
+  background-color: rgba(59, 130, 246, 0.15);
+  color: #60a5fa;
+}
+
+.badge-completed {
+  background-color: rgba(161, 161, 170, 0.15);
+  color: var(--text-muted);
+}
+
+.badge-schedule-review {
+  margin-top: 4px;
+  background-color: rgba(250, 204, 21, 0.15);
+  color: var(--accent);
+}
+
 /* Footer */
 .site-footer {
   background-color: #070709;

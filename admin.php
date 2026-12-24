@@ -313,7 +313,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['save_event']) || iss
         } else {
           $q = $pdo->prepare("INSERT INTO events (title,summary,description,event_date,event_start_date,event_time,location,price,capacity,registered_count,banner_image,status,manual_completed) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)");
           $q->execute([$title,$summary ?: null,$description ?: null,date('F d, Y',strtotime($date)),$date,$time ?: null,$location,$price,$capacity,$banner ?: null,$status,$status === 'completed' ? 1 : 0]);
+          $newEventId = (int)$pdo->lastInsertId();
           $message = 'Event created.';
+
+          if ($status === 'upcoming' && $date > date('Y-m-d')) {
+            try {
+              $delivery = denzilSendUpcomingEventAnnouncement($pdo, [
+                'title' => $title,
+                'event_date' => date('F d, Y', strtotime($date)),
+                'event_time' => $time,
+                'location' => $location,
+                'price' => $price,
+                'capacity' => $capacity,
+                'summary' => $summary,
+              ], $newEventId);
+
+              if ($delivery['total'] === 0) {
+                $message = 'Event created. No opted-in client accounts were found to notify.';
+              } elseif ($delivery['failed'] === 0) {
+                $message = 'Event created. Announcement emails sent to ' . $delivery['sent'] . ' opted-in client account(s).';
+              } else {
+                $message = 'Event created. Announcement emails sent to ' . $delivery['sent'] . ' of ' . $delivery['total'] . ' opted-in client accounts; some could not be sent. Check logs/mail.log.';
+              }
+
+              if ($delivery['total'] > 0 && !$delivery['link_included']) {
+                $message .= ' Set SITE_URL in .env to include the event registration link.';
+              }
+            } catch (Throwable $e) {
+              error_log('Upcoming event announcement failed for event ' . $newEventId . ': ' . $e->getMessage());
+              denzilMailLog('Upcoming event announcement could not be completed for event ID ' . $newEventId . ': ' . $e->getMessage());
+              $message = 'Event created, but client announcement emails could not be completed. Check logs/mail.log.';
+            }
+          } elseif ($status === 'upcoming') {
+            $message = 'Event created. Notifications are sent only for future event dates.';
+          }
         }
       }
     } catch (Throwable $e) {
@@ -831,7 +864,7 @@ require_once __DIR__ . '/includes/header.php';
         <div class="form-group" style="grid-column:1/-1;">
           <label class="form-label" for="service-image">Service Image (JPEG, PNG or WebP; max 8 MB)</label>
           <?php if (!empty($editingService['image_url'])): ?>
-            <div style="margin-bottom:10px;"><img src="<?php echo htmlspecialchars($editingService['image_url']); ?>" alt="Current service image" style="width:180px;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"></div>
+            <div style="margin-bottom:10px;"><img loading="lazy" src="<?php echo htmlspecialchars($editingService['image_url']); ?>" alt="Current service image" style="width:180px;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"></div>
           <?php endif; ?>
           <input class="form-control" id="service-image" name="service_image" type="file" accept="image/jpeg,image/png,image/webp">
         </div>
@@ -923,7 +956,7 @@ require_once __DIR__ . '/includes/header.php';
         <div class="form-group"><label class="form-label">Capacity (0 = unlimited)</label><input class="form-control" name="capacity" type="number" min="0" step="1" required value="<?php echo (int)($editingEvent['capacity'] ?? 50); ?>"></div>
         <div class="form-group"><label class="form-label">Status</label><select class="form-control" name="status"><option value="upcoming" <?php echo ($editingEvent['status'] ?? 'upcoming') === 'upcoming' ? 'selected' : ''; ?>>Upcoming</option><option value="ongoing" <?php echo ($editingEvent['status'] ?? '') === 'ongoing' ? 'selected' : ''; ?>>Ongoing</option><option value="completed" <?php echo ($editingEvent['status'] ?? '') === 'completed' ? 'selected' : ''; ?>>Completed</option><option value="cancelled" <?php echo ($editingEvent['status'] ?? '') === 'cancelled' ? 'selected' : ''; ?>>Cancelled</option></select></div>
         <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Description</label><textarea class="form-control" name="description" rows="4"><?php echo htmlspecialchars($editingEvent['description'] ?? ''); ?></textarea></div>
-        <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Banner image (JPEG, PNG or WebP; max 8 MB)</label><?php if (!empty($editingEvent['banner_image'])):?><div style="margin:8px 0;"><img src="<?php echo htmlspecialchars($editingEvent['banner_image']); ?>" alt="Current banner" style="width:220px;height:120px;object-fit:cover;border-radius:8px;"></div><?php endif;?><input class="form-control" name="banner_image" type="file" accept="image/jpeg,image/png,image/webp"></div>
+        <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Banner image (JPEG, PNG or WebP; max 8 MB)</label><?php if (!empty($editingEvent['banner_image'])):?><div style="margin:8px 0;"><img loading="lazy" src="<?php echo htmlspecialchars($editingEvent['banner_image']); ?>" alt="Current banner" style="width:220px;height:120px;object-fit:cover;border-radius:8px;"></div><?php endif;?><input class="form-control" name="banner_image" type="file" accept="image/jpeg,image/png,image/webp"></div>
         <div style="grid-column:1/-1;display:flex;gap:8px;"><button class="btn-primary" type="submit" name="save_event" value="1"><?php echo $editingEvent ? 'Save Event' : 'Create Event'; ?></button><?php if ($editingEvent): ?><a class="btn-secondary" href="admin.php#events">Cancel</a><?php endif;?></div>
       </form>
     </div>
@@ -983,7 +1016,7 @@ require_once __DIR__ . '/includes/header.php';
         <p style="color:var(--text-muted);">No portfolio projects yet.</p><?php endif; ?>
       <?php foreach ($portfolioItems as $item): $itemMedia = $mediaByProject[(int)$item['id']] ?? []; ?>
         <article class="card portfolio-admin-card">
-          <img src="<?php echo htmlspecialchars($item['cover_image']); ?>" alt="<?php echo htmlspecialchars($item['title']); ?>" class="portfolio-admin-cover">
+          <img loading="lazy" src="<?php echo htmlspecialchars($item['cover_image']); ?>" alt="<?php echo htmlspecialchars($item['title']); ?>" class="portfolio-admin-cover">
           <form method="POST" enctype="multipart/form-data" class="portfolio-admin-edit">
             <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['admin_status_csrf']); ?>"><input type="hidden" name="portfolio_id" value="<?php echo (int)$item['id']; ?>">
             <div class="form-group"><label class="form-label">Title</label><input class="form-control" name="title" maxlength="200" required value="<?php echo htmlspecialchars($item['title']); ?>"></div>

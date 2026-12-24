@@ -68,7 +68,7 @@ require_once __DIR__ . '/includes/header.php';
       </div>
 
       <div class="hero-img-box">
-        <img src="./assets/images/founder and CEO of Denzil Media.jpg" alt="Denzil Media Production">
+        <img loading="lazy" src="./assets/images/founder and CEO of Denzil Media.jpg" alt="Denzil Media Production">
       </div>
     </div>
   </div>
@@ -102,7 +102,7 @@ require_once __DIR__ . '/includes/header.php';
       <?php foreach ($activeServices as $service): ?>
       <div class="card">
         <div class="card-img-wrap">
-          <img src="<?php echo htmlspecialchars($service['image_url'] ?: 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($service['name']); ?>">
+          <img loading="lazy" src="<?php echo htmlspecialchars($service['image_url'] ?: 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($service['name']); ?>">
         </div>
         <div class="card-body">
           <span class="card-badge"><?php echo htmlspecialchars($service['category']); ?></span>
@@ -130,7 +130,7 @@ require_once __DIR__ . '/includes/header.php';
     <div class="grid-2">
       <div class="card">
         <div class="card-img-wrap" style="height:260px;">
-          <img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=1200" alt="Kente Royalty">
+          <img loading="lazy" src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=1200" alt="Kente Royalty">
         </div>
         <div class="card-body">
           <span class="card-badge">Photography</span>
@@ -141,7 +141,7 @@ require_once __DIR__ . '/includes/header.php';
 
       <div class="card">
         <div class="card-img-wrap" style="height:260px;">
-          <img src="https://images.unsplash.com/photo-1518173946687-a4c8892bbd9f?q=80&w=1200" alt="Afrobeat Symphony">
+          <img loading="lazy" src="https://images.unsplash.com/photo-1518173946687-a4c8892bbd9f?q=80&w=1200" alt="Afrobeat Symphony">
         </div>
         <div class="card-body">
           <span class="card-badge">Videography</span>
@@ -177,7 +177,7 @@ require_once __DIR__ . '/includes/header.php';
         ?>
           <article class="card event-card">
             <div class="card-img-wrap" style="height:220px;">
-              <img src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>">
+              <img loading="lazy" src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>">
             </div>
             <div class="card-body">
               <span class="card-badge"><?php echo htmlspecialchars(eventDisplayDate($event)); ?></span>

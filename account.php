@@ -16,6 +16,129 @@ if ($currentUser['role'] === 'admin') {
   exit();
 }
 
+if (empty($_SESSION['account_settings_csrf'])) {
+  $_SESSION['account_settings_csrf'] = bin2hex(random_bytes(32));
+}
+
+$accountActionMessage = '';
+$accountActionType = '';
+if (isset($_SESSION['account_settings_flash']) && is_array($_SESSION['account_settings_flash'])) {
+  $accountActionMessage = $_SESSION['account_settings_flash']['message'] ?? '';
+  $accountActionType = $_SESSION['account_settings_flash']['type'] ?? '';
+  unset($_SESSION['account_settings_flash']);
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_account'])) {
+  $accountActionType = 'error';
+  $csrfToken = $_POST['csrf_token'] ?? '';
+  $nameInput = $_POST['name'] ?? '';
+  $emailInput = $_POST['email'] ?? '';
+  $phoneInput = $_POST['phone'] ?? '';
+  $name = is_string($nameInput) ? trim($nameInput) : '';
+  $email = is_string($emailInput) ? trim($emailInput) : '';
+  $phone = is_string($phoneInput) ? trim($phoneInput) : '';
+  $password = $_POST['current_password'] ?? '';
+  if (!is_string($password)) {
+    $password = '';
+  }
+
+  if (!is_string($csrfToken) || !hash_equals($_SESSION['account_settings_csrf'], $csrfToken)) {
+    $accountActionMessage = 'Your session expired. Refresh the page and try again.';
+  } elseif ($name === '' || strlen($name) > 120 || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 150 || $phone === '' || strlen($phone) > 40) {
+    $accountActionMessage = 'Enter a valid name, email address, and phone number.';
+  } elseif (!$pdo) {
+    $accountActionMessage = 'The database is unavailable. Your account was not updated.';
+  } else {
+    try {
+      $stmt = $pdo->prepare("SELECT password_hash FROM users WHERE id = ? AND role = 'client' LIMIT 1");
+      $stmt->execute([$currentUser['id']]);
+      $passwordHash = $stmt->fetchColumn();
+
+      if (!$passwordHash || !password_verify($password, $passwordHash)) {
+        $accountActionMessage = 'Your current password is incorrect. Your account was not updated.';
+      } else {
+        $stmt = $pdo->prepare("UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ? AND role = 'client'");
+        $stmt->execute([$name, $email, $phone, $currentUser['id']]);
+        $_SESSION['user']['name'] = $name;
+        $_SESSION['user']['email'] = $email;
+        $_SESSION['user']['phone'] = $phone;
+        $currentUser = $_SESSION['user'];
+        $accountActionType = 'success';
+        $accountActionMessage = 'Your account details were updated.';
+      }
+    } catch (PDOException $e) {
+      error_log('Client account update failed: ' . $e->getMessage());
+      $accountActionMessage = 'Your account details could not be saved. The email may already be in use.';
+    }
+  }
+
+  $_SESSION['account_settings_flash'] = [
+    'message' => $accountActionMessage,
+    'type' => $accountActionType,
+  ];
+  header('Location: account.php');
+  exit();
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_account'])) {
+  $accountActionType = 'error';
+  $csrfToken = $_POST['csrf_token'] ?? '';
+  $password = $_POST['current_password'] ?? '';
+  if (!is_string($password)) {
+    $password = '';
+  }
+
+  if (!is_string($csrfToken) || !hash_equals($_SESSION['account_settings_csrf'], $csrfToken)) {
+    $accountActionMessage = 'Your session expired. Refresh the page and try again.';
+  } elseif (!$pdo) {
+    $accountActionMessage = 'The database is unavailable. Your account was not deleted.';
+  } else {
+    try {
+      $stmt = $pdo->prepare("SELECT password_hash FROM users WHERE id = ? AND role = 'client' LIMIT 1");
+      $stmt->execute([$currentUser['id']]);
+      $passwordHash = $stmt->fetchColumn();
+
+      if (!$passwordHash || !password_verify($password, $passwordHash)) {
+        $accountActionMessage = 'Your current password is incorrect. Your account was not deleted.';
+      } else {
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('UPDATE bookings SET user_id = NULL WHERE user_id = ?');
+        $stmt->execute([$currentUser['id']]);
+        $stmt = $pdo->prepare("DELETE FROM users WHERE id = ? AND role = 'client'");
+        $stmt->execute([$currentUser['id']]);
+
+        if ($stmt->rowCount() !== 1) {
+          $pdo->rollBack();
+          $accountActionMessage = 'Your account could not be deleted. Please try again.';
+        } else {
+          $pdo->commit();
+          $_SESSION = [];
+          if (ini_get('session.use_cookies')) {
+            $cookie = session_get_cookie_params();
+            setcookie(session_name(), '', time() - 42000, $cookie['path'], $cookie['domain'], $cookie['secure'], $cookie['httponly']);
+          }
+          session_destroy();
+          header('Location: login.php?account_deleted=1');
+          exit();
+        }
+      }
+    } catch (PDOException $e) {
+      if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+      }
+      error_log('Client account deletion failed: ' . $e->getMessage());
+      $accountActionMessage = 'Your account could not be deleted right now. Please try again later.';
+    }
+  }
+
+  $_SESSION['account_settings_flash'] = [
+    'message' => $accountActionMessage,
+    'type' => $accountActionType,
+  ];
+  header('Location: account.php');
+  exit();
+}
+
 if (empty($_SESSION['account_booking_csrf'])) {
   $_SESSION['account_booking_csrf'] = bin2hex(random_bytes(32));
 }
@@ -135,6 +258,50 @@ if ($pdo) {
       <p class="section-desc">Welcome, <?php echo htmlspecialchars($currentUser['name']); ?>. Manage your scheduled sessions and event access.</p>
     </div>
     <!-- <a href="booking.php" class="btn-primary">New Booking</a> -->
+  </div>
+
+  <?php if ($accountActionMessage !== ''): ?>
+    <div role="<?php echo $accountActionType === 'success' ? 'status' : 'alert'; ?>" style="padding:12px 16px;margin-bottom:20px;border:1px solid <?php echo $accountActionType === 'success' ? 'var(--success)' : 'var(--danger)'; ?>;border-radius:8px;color:<?php echo $accountActionType === 'success' ? 'var(--success)' : 'var(--danger)'; ?>;background:var(--bg-card);">
+      <?php echo htmlspecialchars($accountActionMessage); ?>
+    </div>
+  <?php endif; ?>
+
+  <div class="card" style="padding:24px;margin-bottom:32px;">
+    <h2 style="font-size:18px;font-weight:700;color:#fff;margin-bottom:8px;">Account Details</h2>
+    <p style="font-size:13px;color:var(--text-muted);margin-bottom:20px;">Update your contact details. Confirm your current password to save changes.</p>
+    <form method="POST" style="max-width:560px;">
+      <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['account_settings_csrf']); ?>">
+      <div class="form-group">
+        <label class="form-label" for="account-name">Full Name</label>
+        <input id="account-name" type="text" name="name" class="form-control" maxlength="120" required autocomplete="name" value="<?php echo htmlspecialchars($currentUser['name']); ?>">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="account-email">Email</label>
+        <input id="account-email" type="email" name="email" class="form-control" maxlength="150" required autocomplete="email" value="<?php echo htmlspecialchars($currentUser['email']); ?>">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="account-phone">Phone Number</label>
+        <input id="account-phone" type="tel" name="phone" class="form-control" maxlength="40" required autocomplete="tel" value="<?php echo htmlspecialchars($currentUser['phone']); ?>">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="account-current-password">Current Password</label>
+        <input id="account-current-password" type="password" name="current_password" class="form-control" required autocomplete="current-password">
+      </div>
+      <button type="submit" name="update_account" value="1" class="btn-primary">Save Account Details</button>
+    </form>
+
+    <div style="border-top:1px solid var(--border);margin-top:24px;padding-top:20px;">
+      <h3 style="font-size:15px;font-weight:700;color:#fff;margin-bottom:8px;">Delete Account</h3>
+      <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">Your account will be removed. Booking history will be retained but disconnected from your account.</p>
+      <form method="POST" onsubmit="return confirm('Permanently delete your account? This cannot be undone.');" style="max-width:560px;">
+        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['account_settings_csrf']); ?>">
+        <div class="form-group">
+          <label class="form-label" for="delete-current-password">Current Password</label>
+          <input id="delete-current-password" type="password" name="current_password" class="form-control" required autocomplete="current-password">
+        </div>
+        <button type="submit" name="delete_account" value="1" style="background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:6px;padding:10px 14px;font-weight:600;cursor:pointer;">Delete My Account</button>
+      </form>
+    </div>
   </div>
 
   <?php if ($bookingActionMessage !== ''): ?>

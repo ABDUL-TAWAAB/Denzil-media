@@ -25,7 +25,7 @@ require_once __DIR__ . '/includes/header.php';
     <?php foreach ($services as $service): ?>
       <div class="card">
         <div class="card-img-wrap">
-          <img src="<?php echo htmlspecialchars($service['image_url'] ?: 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($service['name']); ?>">
+          <img loading="lazy" src="<?php echo htmlspecialchars($service['image_url'] ?: 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($service['name']); ?>">
         </div>
         <div class="card-body">
           <span class="card-badge"><?php echo htmlspecialchars($service['category']); ?></span>

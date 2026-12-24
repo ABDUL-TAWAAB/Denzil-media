@@ -82,7 +82,7 @@ require_once __DIR__ . '/includes/header.php';
         $full = $capacity > 0 && $count >= $capacity;
       ?>
         <article class="card event-card">
-          <div class="card-img-wrap" style="height:220px;"><img src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>"></div>
+          <div class="card-img-wrap" style="height:220px;"><img loading="lazy" src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>"></div>
           <div class="card-body">
             <span class="card-badge"><?php echo htmlspecialchars(ucfirst($status)); ?> • <?php echo htmlspecialchars(eventDisplayDate($event)); ?></span>
             <h2 class="card-title"><?php echo htmlspecialchars($event['title']); ?></h2>

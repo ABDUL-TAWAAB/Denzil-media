@@ -81,7 +81,7 @@ require_once __DIR__ . '/includes/header.php';
   <div style="max-width:520px;margin:0 auto;background-color:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:32px;">
     <h1 style="font-size:24px;font-weight:800;color:#fff;margin-bottom:8px;text-align:center;">Administrator Setup</h1>
     <?php if ($adminExists): ?>
-      <p style="font-size:14px;color:var(--text-muted);line-height:1.6;text-align:center;">An administrator account already exists. Setup is disabled. <a href="login.php" style="color:var(--accent);">Sign in</a>.</p>
+      <p style="font-size:14px;color:var(--text-muted);line-height:1.6;text-align:center;">An administrator account already exists. Setup is disabled. <a href="admin_login.php" style="color:var(--accent);">Sign in</a>.</p>
     <?php else: ?>
       <p style="font-size:13px;color:var(--text-muted);margin-bottom:24px;text-align:center;">Create the first administrator account for Denzil Media.</p>
 

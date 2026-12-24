@@ -1,5 +1,6 @@
 <?php
 $footerServices = [];
+$mainScriptVersion = filemtime(__DIR__ . '/../assets/js/main.js');
 if (isset($pdo) && $pdo) {
   try {
     $footerServices = $pdo->query('SELECT slug, name, starting_price FROM services WHERE is_active = 1 ORDER BY id ASC LIMIT 3')->fetchAll();
@@ -59,6 +60,6 @@ if (isset($pdo) && $pdo) {
   </div>
 </footer>
 
-<script src="assets/js/main.js"></script>
+<script src="assets/js/main.js?v=<?php echo $mainScriptVersion; ?>"></script>
 </body>
 </html>

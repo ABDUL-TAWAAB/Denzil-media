@@ -14,6 +14,11 @@ if (!preg_match('/^(account\.php|booking\.php(?:\?service=srv-(?:photo|video|pod
 $error = '';
 $success = '';
 
+if (!empty($_SESSION['user']['id'])) {
+  header('Location: ' . (($_SESSION['user']['role'] ?? '') === 'admin' ? 'admin.php' : 'account.php'));
+  exit();
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
     $email = trim($_POST['email'] ?? '');
   $password = $_POST['password'] ?? '';
@@ -36,6 +41,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
       $user = $stmt->fetch();
       if (!$user || !password_verify($password, $user['password_hash'])) {
         $error = 'Email or password is incorrect.';
+      } elseif ($user['role'] !== 'client') {
+        unset($user);
+        $error = 'Administrators must use the admin sign-in page below.';
       }
     }
 
@@ -43,11 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
       session_regenerate_id(true);
       unset($user['password_hash']);
       $_SESSION['user'] = $user;
-      if ($user['role'] === 'admin') {
-        header('Location: admin.php');
-      } else {
-        header('Location: ' . $next);
-      }
+      header('Location: ' . $next);
       exit();
     }
   } catch (PDOException $e) {
@@ -66,6 +70,12 @@ require_once __DIR__ . '/includes/header.php';
   <div style="max-width:440px;margin:0 auto;background-color:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:32px;">
   <h1 style="font-size:24px;font-weight:800;color:#fff;margin-bottom:8px;text-align:center;"><?php echo $action === 'signup' ? 'Create Your Account' : 'Sign In'; ?></h1>
   <p style="font-size:13px;color:var(--text-muted);margin-bottom:24px;text-align:center;">Access your bookings and manage your client details.</p>
+
+    <?php if ($action === 'signin' && isset($_GET['account_deleted'])): ?>
+      <div role="status" style="background:rgba(16,185,129,0.12);border:1px solid var(--success);color:var(--success);padding:10px;border-radius:6px;font-size:12px;margin-bottom:16px;">
+        Your account was deleted. Your booking history has been retained.
+      </div>
+    <?php endif; ?>
 
     <?php if ($error): ?>
       <div style="background:rgba(239,68,68,0.15);border:1px solid var(--danger);color:var(--danger);padding:10px;border-radius:6px;font-size:12px;margin-bottom:16px;">
@@ -102,6 +112,9 @@ require_once __DIR__ . '/includes/header.php';
       <?php if ($action === 'signup'): ?>Already have an account? <a href="login.php?next=<?php echo urlencode($next); ?>" style="color:var(--accent);">Sign in</a>
       <?php else: ?>New to Denzil Media? <a href="login.php?action=signup&amp;next=<?php echo urlencode($next); ?>" style="color:var(--accent);">Create an account</a><?php endif; ?>
     </p>
+    <?php if ($action === 'signin'): ?>
+      <p style="font-size:12px;color:var(--text-muted);margin-top:10px;text-align:center;">Are you an admin? <a href="admin_login.php" style="color:var(--accent);">Log in</a></p>
+    <?php endif; ?>
   </div>
 </div>
 

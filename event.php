@@ -80,7 +80,7 @@ require_once __DIR__ . '/includes/header.php';
   <?php if ($message): ?><div role="status" style="margin-bottom:20px;padding:14px;border:1px solid var(--success);border-radius:8px;color:var(--success);background:rgba(16,185,129,.12);text-align:center;"><?php echo $message; ?></div><?php endif; ?>
   <?php if ($error): ?><div role="alert" style="margin-bottom:20px;padding:14px;border:1px solid var(--danger);border-radius:8px;color:var(--danger);text-align:center;"><?php echo htmlspecialchars($error); ?></div><?php endif; ?>
   <div class="grid-2">
-    <div class="card"><div class="card-img-wrap" style="height:360px;"><img src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>"></div></div>
+    <div class="card"><div class="card-img-wrap" style="height:360px;"><img loading="lazy" src="<?php echo htmlspecialchars($event['banner_image'] ?: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?q=80&w=1200'); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>"></div></div>
     <div class="card" style="padding:24px;">
       <div class="card-price"><?php echo (float)$event['price'] <= 0 ? 'Free Entry' : 'GH₵ ' . number_format((float)$event['price'], 2); ?></div>
       <p class="card-text"><strong>Date:</strong> <?php echo htmlspecialchars(eventDisplayDate($event)); ?></p>

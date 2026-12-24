@@ -13,7 +13,7 @@ require_once __DIR__ . '/includes/header.php';
 
   <div class="card" style="margin-bottom:48px;">
     <div style="background-color:#000;position:relative;padding: top 10px;">
-      <iframe width="100%" height="600px" src="https://www.youtube.com/embed/Ri4yV6IBU2g?si=MSzXQ7bWHeu3vZam" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen>
+      <iframe loading="lazy" width="100%" height="600px" src="https://www.youtube.com/embed/Ri4yV6IBU2g?si=MSzXQ7bWHeu3vZam" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen>
       </iframe>
     </div>
     <div class="card-body">
@@ -32,7 +32,7 @@ require_once __DIR__ . '/includes/header.php';
   <div class="grid-2">
     <div class="card">
       <div class="card-img-wrap">
-        <img src="https://images.unsplash.com/photo-1478737270239-2f02b77fc618?q=80&w=1200" alt="Episode 14">
+        <img loading="lazy" src="https://images.unsplash.com/photo-1478737270239-2f02b77fc618?q=80&w=1200" alt="Episode 14">
       </div>
       <div class="card-body">
         <span class="card-badge">Episode 14</span>
@@ -43,7 +43,7 @@ require_once __DIR__ . '/includes/header.php';
 
     <div class="card">
       <div class="card-img-wrap">
-        <img src="https://images.unsplash.com/photo-1590602847861-f357a9332bbc?q=80&w=1200" alt="Episode 13">
+        <img loading="lazy" src="https://images.unsplash.com/photo-1590602847861-f357a9332bbc?q=80&w=1200" alt="Episode 13">
       </div>
       <div class="card-body">
         <span class="card-badge">Episode 13</span>

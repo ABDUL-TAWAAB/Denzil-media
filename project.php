@@ -36,7 +36,7 @@ require_once __DIR__.'/includes/header.php';
     <p class="section-desc"><?php echo htmlspecialchars(implode(' • ',array_filter([$item['client_name']??'',$item['location']??'']))); ?></p>
     <?php if(!empty($item['description'])):?>
         <div class="project-description"><?php echo nl2br(htmlspecialchars($item['description'])); ?></div>
-        <?php endif;?></header><img class="project-cover" src="<?php echo htmlspecialchars($item['cover_image']); ?>" alt="<?php echo htmlspecialchars($item['title']); ?>">
+        <?php endif;?></header><img loading="lazy" class="project-cover" src="<?php echo htmlspecialchars($item['cover_image']); ?>" alt="<?php echo htmlspecialchars($item['title']); ?>">
 
     <?php if($media): ?>
         <section class="project-gallery">

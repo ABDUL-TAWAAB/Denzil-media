@@ -40,16 +40,117 @@ function denzilBookingEmailRow(array $booking): array {
     ];
 }
 
-function denzilEmailTemplate(string $title, string $intro, array $fields, string $closing = ''): array {
+function denzilEmailTemplate(string $title, string $intro, array $fields, string $closing = '', ?string $actionUrl = null, string $actionLabel = 'Learn more'): array {
     $rows = '';
     foreach ($fields as $label => $value) {
         $rows .= '<tr><td style="padding:8px 12px;border-bottom:1px solid #eee;color:#666;font-size:13px;width:150px;"><strong>' . htmlspecialchars((string)$label) . '</strong></td><td style="padding:8px 12px;border-bottom:1px solid #eee;color:#111;font-size:13px;">' . nl2br(htmlspecialchars((string)$value)) . '</td></tr>';
     }
-    $html = '<div style="background:#f4f4f4;padding:24px;font-family:Arial,sans-serif;"><div style="max-width:680px;margin:auto;background:#fff;border-radius:10px;overflow:hidden"><div style="background:#111827;padding:20px 24px;color:#fff"><h1 style="margin:0;font-size:20px">DENZIL MEDIA</h1><p style="margin:4px 0 0;color:#d1d5db;font-size:12px">Photography • Videography • Podcast Production</p></div><div style="padding:24px"><h2 style="margin-top:0;color:#111827">' . htmlspecialchars($title) . '</h2><p style="color:#374151;font-size:14px;line-height:1.6">' . nl2br(htmlspecialchars($intro)) . '</p><table style="width:100%;border-collapse:collapse">' . $rows . '</table>' . ($closing ? '<p style="color:#374151;font-size:13px;line-height:1.6;margin-top:20px">' . nl2br(htmlspecialchars($closing)) . '</p>' : '') . '</div></div></div>';
+    $actionHtml = '';
+    $actionText = '';
+    if ($actionUrl !== null) {
+        $actionScheme = strtolower((string)parse_url($actionUrl, PHP_URL_SCHEME));
+        if (filter_var($actionUrl, FILTER_VALIDATE_URL) && in_array($actionScheme, ['http', 'https'], true)) {
+            $actionHtml = '<p style="margin:24px 0 0"><a href="' . htmlspecialchars($actionUrl, ENT_QUOTES, 'UTF-8') . '" style="display:inline-block;background:#facc15;color:#111827;padding:12px 18px;border-radius:6px;text-decoration:none;font-weight:bold">' . htmlspecialchars($actionLabel, ENT_QUOTES, 'UTF-8') . '</a></p>';
+            $actionText = "\n\n" . $actionLabel . ': ' . $actionUrl;
+        } else {
+            denzilMailLog('Email action link omitted because the URL is invalid.');
+        }
+    }
+    $html = '<div style="background:#f4f4f4;padding:24px;font-family:Arial,sans-serif;"><div style="max-width:680px;margin:auto;background:#fff;border-radius:10px;overflow:hidden"><div style="background:#111827;padding:20px 24px;color:#fff"><h1 style="margin:0;font-size:20px">DENZIL MEDIA</h1><p style="margin:4px 0 0;color:#d1d5db;font-size:12px">Photography • Videography • Podcast Production</p></div><div style="padding:24px"><h2 style="margin-top:0;color:#111827">' . htmlspecialchars($title) . '</h2><p style="color:#374151;font-size:14px;line-height:1.6">' . nl2br(htmlspecialchars($intro)) . '</p><table style="width:100%;border-collapse:collapse">' . $rows . '</table>' . ($closing ? '<p style="color:#374151;font-size:13px;line-height:1.6;margin-top:20px">' . nl2br(htmlspecialchars($closing)) . '</p>' : '') . $actionHtml . '</div></div></div>';
     $text = $title . "\n\n" . $intro . "\n\n";
     foreach ($fields as $label => $value) $text .= $label . ': ' . $value . "\n";
     if ($closing) $text .= "\n" . $closing;
+    $text .= $actionText;
     return [$html, $text];
+}
+
+function denzilPublicSiteUrl(string $path): ?string {
+    $siteUrl = trim((string)(getenv('SITE_URL') ?: ''));
+    if ($siteUrl !== '') {
+        $parts = parse_url($siteUrl);
+        if (
+            !is_array($parts)
+            || !isset($parts['scheme'], $parts['host'])
+            || !in_array(strtolower($parts['scheme']), ['http', 'https'], true)
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || isset($parts['query'])
+            || isset($parts['fragment'])
+            || !filter_var($siteUrl, FILTER_VALIDATE_URL)
+        ) {
+            denzilMailLog('Event announcement link omitted: SITE_URL is invalid.');
+            return null;
+        }
+        $baseUrl = rtrim($siteUrl, '/');
+    } else {
+        $host = $_SERVER['HTTP_HOST'] ?? '';
+        if (!is_string($host) || !preg_match('/^(?:[a-z\d](?:[a-z\d.-]*[a-z\d])?|\[[a-f\d:]+\])(?::\d{1,5})?$/iD', $host)) {
+            denzilMailLog('Event announcement link omitted: configure SITE_URL to generate a public registration link.');
+            return null;
+        }
+        $hostParts = parse_url('http://' . $host);
+        $hostName = is_array($hostParts) ? ($hostParts['host'] ?? '') : '';
+        if (
+            ($hostName !== 'localhost' && !filter_var($hostName, FILTER_VALIDATE_IP) && !filter_var($hostName, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME))
+            || (isset($hostParts['port']) && ($hostParts['port'] < 1 || $hostParts['port'] > 65535))
+        ) {
+            denzilMailLog('Event announcement link omitted: configure SITE_URL to generate a public registration link.');
+            return null;
+        }
+        $scheme = !empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off' ? 'https' : 'http';
+        $scriptDirectory = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/.');
+        $baseUrl = $scheme . '://' . $host . $scriptDirectory;
+    }
+
+    return $baseUrl . '/' . ltrim($path, '/');
+}
+
+function denzilSendUpcomingEventAnnouncement($pdo, array $event, int $eventId): array {
+    $stmt = $pdo->query("SELECT name, email FROM users WHERE role = 'client' AND COALESCE(marketing_opt_in, 1) = 1 ORDER BY id ASC");
+    $recipients = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $total = count($recipients);
+    $sent = 0;
+    $failed = 0;
+
+    if ($total === 0) {
+        return ['total' => 0, 'sent' => 0, 'failed' => 0, 'link_included' => false];
+    }
+
+    $eventUrl = denzilPublicSiteUrl('event.php?id=' . rawurlencode((string)$eventId));
+    $template = denzilEmailTemplate(
+        'New Event: ' . (string)$event['title'],
+        'A new Denzil Media event is open for registration. Review the details below and reserve your place.',
+        [
+            'Event' => (string)$event['title'],
+            'Date' => (string)$event['event_date'],
+            'Time' => (string)($event['event_time'] ?: 'To be announced'),
+            'Location' => (string)$event['location'],
+            'Entry' => (float)$event['price'] <= 0 ? 'Free' : 'GH₵ ' . number_format((float)$event['price'], 2),
+            'Capacity' => (int)$event['capacity'] > 0 ? (string)(int)$event['capacity'] . ' attendees' : 'No capacity limit',
+            'Details' => (string)($event['summary'] ?: 'Join us for this upcoming Denzil Media event.'),
+        ],
+        'Spaces may be limited. We look forward to seeing you there.',
+        $eventUrl,
+        'View event and register'
+    );
+    $subject = 'New Denzil Media event: ' . (string)$event['title'];
+
+    foreach ($recipients as $recipient) {
+        $email = is_string($recipient['email'] ?? null) ? trim($recipient['email']) : '';
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $failed++;
+            denzilMailLog('Event announcement skipped for a client with an invalid email address; event ID ' . $eventId);
+            continue;
+        }
+
+        if (denzilSmtpSend($email, (string)($recipient['name'] ?: 'Denzil Media client'), $subject, $template)) {
+            $sent++;
+        } else {
+            $failed++;
+        }
+    }
+
+    return ['total' => $total, 'sent' => $sent, 'failed' => $failed, 'link_included' => $eventUrl !== null];
 }
 
 function denzilSmtpSend(string $to, string $toName, string $subject, array $template, ?string $replyTo = null): bool {
